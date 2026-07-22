@@ -11,6 +11,7 @@ def test_load_default_config():
     cfg = load_default_config()
     assert cfg["ingest"]["crf"] == 18
     assert cfg["shuttle"]["conf_thr"] == 0.5
+    assert cfg["shuttle"]["repo"] == "external/TrackNetV3"
     assert cfg["audio"]["band_hz"] == [1800, 9000]
     assert cfg["hits"]["audio_snap_ms"] == 80
     assert cfg["rallies"]["min_hits"] == 2

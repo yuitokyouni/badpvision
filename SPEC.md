@@ -36,12 +36,14 @@ repo/
     cache.py                 # content-hash キャッシュ
     cli.py                   # entrypoint (rallycv コマンド)
   tools/player/rally_player_v1.html   # 既存。M5 以外で変更禁止
-  third_party/               # TrackNetV3 のコード配置場所(ライセンス確認の上)
-  data/                      # 全体を .gitignore
+  third_party/               # 予約のみ。TrackNetV3 コードは同梱しない(§4)
+  external/                  # gitignored。TrackNetV3 を git clone してパス参照
+  data/                      # 原則 gitignore。例外: raw/sources.csv, golden/*.csv
     raw/  models/  work/  golden/  out/
   docs/qc/
   tests/
 ```
+
 
 ## 3. 不変契約
 
@@ -106,7 +108,7 @@ video_id,rally,shot,t_hit,player,stroke,outcome
 ## 4. 技術制約
 
 - Python 3.11、uv 管理。依存は pyproject 記載のもののみ: numpy, scipy, opencv-python-headless, torch, torchvision, pandas, pyarrow, pytest, click。ffmpeg は subprocess 呼び出し(システム依存として README に明記)。
-- ライセンス: GPL/AGPL 依存の追加禁止(Ultralytics 系を含む)。TrackNetV3 はリポジトリのライセンスを確認してから third_party/ に配置し、出典・ライセンスを NOTICE ファイルに記録。ライセンスが商用利用と両立しない場合は配置せず TODO.md に書いて停止。
+- ライセンス: GPL/AGPL 依存の追加禁止(Ultralytics 系を含む)。TrackNetV3 は本リポジトリへ同梱・再配布しない。`git clone` で `external/TrackNetV3`(gitignored) またはリポジトリ外パスへ取得し、`configs/default.yaml` の `shuttle.repo` でパス参照する。upstream URL と取得コミット SHA を README に記録する。GitHub API 上 license が null / 不明、または商用利用と両立しない場合も同梱は行わず、この外部参照方式に限定する(取得・参照できない場合は TODO.md に書いて停止)。
 - モデル重みの自動ダウンロード禁止。パスは `configs/default.yaml` の `shuttle.weights` で受け、無ければ明確なエラーメッセージで停止。
 - GPU は任意。CUDA が無ければ CPU で動くこと(遅くてよい)。デバイスは自動選択し、ログに出す。
 - notebook 禁止。すべて src + tests。print デバッグを残さない。
@@ -127,7 +129,7 @@ video_id,rally,shot,t_hit,player,stroke,outcome
 
 ### M2 シャトル推論
 
-`rallycv shuttle <video>`: TrackNetV3 の学習済み重みで推論し、フレームごとの (u, v, conf) を parquet(work 内)と sidecar 断片(`data/out/{video_id}.sidecar.json` の tracks.shuttle_px + meta)に書く。前処理・後処理は TrackNetV3 リポジトリの実装に準拠。入力解像度への座標復元を必ず検証する(リサイズ係数の掛け戻し)。
+`rallycv shuttle <video>`: `shuttle.repo` 上の TrackNetV3(外部 clone)と学習済み重みで推論し、フレームごとの (u, v, conf) を parquet(work 内)と sidecar 断片(`data/out/{video_id}.sidecar.json` の tracks.shuttle_px + meta)に書く。前処理・後処理は TrackNetV3 リポジトリの実装に準拠。入力解像度への座標復元を必ず検証する(リサイズ係数の掛け戻し)。`third_party/` へのベンダーは禁止。
 
 完了条件: 出力 sidecar をプレーヤーに動画と一緒に読み込ませ、シャトル軌跡が映像上のシャトルに目視で重なるスクリーンショットを docs/qc/ に置く。
 
@@ -171,6 +173,7 @@ video_id,rally,shot,t_hit,player,stroke,outcome
 ingest:  { crf: 18 }
 shuttle: { weights: "data/models/TrackNet_best.pt",
            inpaint_weights: "data/models/InpaintNet_best.pt",
+           repo: "external/TrackNetV3",
            conf_thr: 0.5, batch: 8 }
 audio:   { band_hz: [1800, 9000], frame_ms: 5, mad_k: 4.0 }
 hits:    { smooth_win: 7, angle_deg: 55, min_gap_s: 0.25, audio_snap_ms: 80 }

@@ -6,6 +6,13 @@
 
 - Python 3.11（`uv` 管理）
 - システムに `ffmpeg` が必要（subprocess 呼び出し）
+- TrackNetV3 は本リポジトリに同梱しない。推論前に外部 clone する:
+
+```bash
+git clone https://github.com/qaz812345/TrackNetV3.git external/TrackNetV3
+```
+
+`configs/default.yaml` の `shuttle.repo` がそのパスを指す。重みは自動取得しないので `data/models/` に手動配置する。
 
 ## セットアップ
 
@@ -26,7 +33,7 @@ uv run rallycv eval <video>
 uv run rallycv run <video> --stages ingest,shuttle,hits,rallies,export
 ```
 
-入力動画は `data/raw/`、ゴールデン CSV は `data/golden/`、出力は `data/out/` と `docs/qc/`。
+入力動画は `data/raw/`、ソース一覧は `data/raw/sources.csv`、ゴールデン CSV は `data/golden/`、出力は `data/out/` と `docs/qc/`。
 
 ## 評価（eval）の読み方
 
