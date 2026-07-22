@@ -18,8 +18,11 @@ def main() -> None:
 @click.option("--force", is_flag=True, help="Overwrite cached stage outputs.")
 def ingest(video: Path, force: bool) -> None:
     """L0: CFR-normalize video and write work cache."""
+    import logging
+
     from rallycv import ingest as ingest_mod
 
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     ingest_mod.run(video, force=force)
 
 
