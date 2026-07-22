@@ -1,1 +1,4 @@
-/data
+data/**
+!data/**/
+!data/raw/sources.csv
+!data/golden/*.csv
