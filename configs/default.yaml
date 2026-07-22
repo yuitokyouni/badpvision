@@ -1,0 +1,7 @@
+ingest:  { crf: 18 }
+shuttle: { weights: "data/models/TrackNet_best.pt",
+           inpaint_weights: "data/models/InpaintNet_best.pt",
+           conf_thr: 0.5, batch: 8 }
+audio:   { band_hz: [1800, 9000], frame_ms: 5, mad_k: 4.0 }
+hits:    { smooth_win: 7, angle_deg: 55, min_gap_s: 0.25, audio_snap_ms: 80 }
+rallies: { min_track_s: 1.0, max_hit_gap_s: 2.0, min_hits: 2 }

@@ -1,0 +1,28 @@
+[project]
+name = "rallycv"
+version = "0.1.0"
+description = "Badminton rally analysis pipeline (v0)"
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+  "numpy",
+  "scipy",
+  "opencv-python-headless",
+  "torch",
+  "torchvision",
+  "pandas",
+  "pyarrow",
+  "pytest",
+  "click",
+]
+
+[project.scripts]
+rallycv = "rallycv.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
