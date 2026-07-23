@@ -36,12 +36,15 @@ repo/
     cache.py                 # content-hash キャッシュ
     cli.py                   # entrypoint (rallycv コマンド)
   tools/player/rally_player_v1.html   # 既存。M5 以外で変更禁止
-  third_party/               # TrackNetV3 のコード配置場所(ライセンス確認の上)
-  data/                      # 全体を .gitignore
+  third_party/               # 予約のみ。TrackNetV3 コードは同梱しない(§4)
+  external/                  # gitignored。TrackNetV3 を git clone してパス参照
+  data/                      # 原則 gitignore。例外: raw/sources.csv, golden/*.csv
     raw/  models/  work/  golden/  out/
   docs/qc/
   tests/
+    fixtures/                # 合成クリップのみ(§8)。実データは置かない
 ```
+
 
 ## 3. 不変契約
 
@@ -106,7 +109,7 @@ video_id,rally,shot,t_hit,player,stroke,outcome
 ## 4. 技術制約
 
 - Python 3.11、uv 管理。依存は pyproject 記載のもののみ: numpy, scipy, opencv-python-headless, torch, torchvision, pandas, pyarrow, pytest, click。ffmpeg は subprocess 呼び出し(システム依存として README に明記)。
-- ライセンス: GPL/AGPL 依存の追加禁止(Ultralytics 系を含む)。TrackNetV3 はリポジトリのライセンスを確認してから third_party/ に配置し、出典・ライセンスを NOTICE ファイルに記録。ライセンスが商用利用と両立しない場合は配置せず TODO.md に書いて停止。
+- ライセンス: GPL/AGPL 依存の追加禁止(Ultralytics 系を含む)。TrackNetV3 は本リポジトリへ同梱・再配布しない。`git clone` で `external/TrackNetV3`(gitignored) またはリポジトリ外パスへ取得し、`configs/default.yaml` の `shuttle.repo` でパス参照する。upstream URL と取得コミット SHA を README に記録する。GitHub API 上 license が null / 不明、または商用利用と両立しない場合も同梱は行わず、この外部参照方式に限定する(取得・参照できない場合は TODO.md に書いて停止)。
 - モデル重みの自動ダウンロード禁止。パスは `configs/default.yaml` の `shuttle.weights` で受け、無ければ明確なエラーメッセージで停止。
 - GPU は任意。CUDA が無ければ CPU で動くこと(遅くてよい)。デバイスは自動選択し、ログに出す。
 - notebook 禁止。すべて src + tests。print デバッグを残さない。
@@ -127,9 +130,9 @@ video_id,rally,shot,t_hit,player,stroke,outcome
 
 ### M2 シャトル推論
 
-`rallycv shuttle <video>`: TrackNetV3 の学習済み重みで推論し、フレームごとの (u, v, conf) を parquet(work 内)と sidecar 断片(`data/out/{video_id}.sidecar.json` の tracks.shuttle_px + meta)に書く。前処理・後処理は TrackNetV3 リポジトリの実装に準拠。入力解像度への座標復元を必ず検証する(リサイズ係数の掛け戻し)。
+`rallycv shuttle <video>`: `shuttle.repo` 上の TrackNetV3(外部 clone)と学習済み重みで推論し、フレームごとの (u, v, conf) を parquet(work 内)と sidecar 断片(`data/out/{video_id}.sidecar.json` の tracks.shuttle_px + meta)に書く。前処理・後処理は TrackNetV3 リポジトリの実装に準拠。入力解像度への座標復元を必ず検証する(リサイズ係数の掛け戻し)。`third_party/` へのベンダーは禁止。
 
-完了条件: 出力 sidecar をプレーヤーに動画と一緒に読み込ませ、シャトル軌跡が映像上のシャトルに目視で重なるスクリーンショットを docs/qc/ に置く。
+完了条件: 出力 sidecar をプレーヤーに動画と一緒に読み込ませ、シャトル軌跡が映像上のシャトルに目視で重なるスクリーンショットを docs/qc/ に置く。反復中は §8 の短尺クリップを用い、目視 QC もクリップでよい。
 
 ### M3 ヒット検出 + ラリー分割
 
@@ -171,6 +174,7 @@ video_id,rally,shot,t_hit,player,stroke,outcome
 ingest:  { crf: 18 }
 shuttle: { weights: "data/models/TrackNet_best.pt",
            inpaint_weights: "data/models/InpaintNet_best.pt",
+           repo: "external/TrackNetV3",
            conf_thr: 0.5, batch: 8 }
 audio:   { band_hz: [1800, 9000], frame_ms: 5, mad_k: 4.0 }
 hits:    { smooth_win: 7, angle_deg: 55, min_gap_s: 0.25, audio_snap_ms: 80 }
@@ -183,6 +187,21 @@ rallies: { min_track_s: 1.0, max_hit_gap_s: 2.0, min_hits: 2 }
 
 スキーマの黙示変更 / data 配下のコミット / 重みの自動ダウンロード / GPL・AGPL 依存の追加 / モック実装による完了条件の偽装 / M5 以外でのプレーヤー変更 / スコープ外機能の先行実装。完了条件を満たせない場合は、理由と試行内容を TODO.md に書いて停止する。
 
-## 8. 実データについて
+## 8. 実データと実行環境
 
-動作確認・完了条件に使う実動画はユーザーが `data/raw/` に置く。ゴールデン CSV はユーザーが `data/golden/` に置く。どちらも存在しない場合、合成データで代用して完了扱いにせず、TODO.md に「ユーザー待ち」と記録して停止する。
+- エージェント作業はユーザーのマシン上のローカル作業コピーで実行することを前提とする。
+  Cloud/リモートのエージェント環境は git clone ベースであり、gitignore された
+  data/ 配下(動画・モデル重み)が存在しない。実データを完了条件に含む M1, M2, M3,
+  M4, M6 をリモート環境で「データが無い」「代替データで通した」扱いにしてはならない。
+- data/ 配下はエディタのインデックス対象外だが、ローカルのファイルシステム上には
+  実在する。存在確認・操作はすべてターミナルコマンドで行う。動画・重みを read_file
+  等でコンテキストに読み込もうとしない(バイナリが「読めない」ことは異常ではない)。
+- 実動画・golden CSV・モデル重みの配置はユーザーの責務。エージェントは外部取得を
+  提案・実行せず、欠けていれば TODO.md に「ユーザー待ち」と記録して停止する。
+- 自動テスト用に ffmpeg の testsrc で生成した2秒程度の合成クリップを tests/fixtures/
+  に置いてよい(ユーザーデータではないためコミット可)。合成クリップは「コードが動く」
+  確認にのみ使い、完了条件の実データ検証を代替しない。
+- M2/M3 の反復検証はフル試合動画ではなく、ユーザーが切った短尺クリップ
+  (例: `data/raw/{id}_clip90.mp4`、約90秒)で行う。本番実行のみフル動画。
+  クリップは `data/raw/sources.csv` に行を追加し、notes に
+  `clip, 派生元{元video_id}` と書いて来歴を残す。

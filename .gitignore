@@ -1,4 +1,20 @@
+# Keep data/ out of git, except source index and golden CSVs (SPEC §8 binaries stay local).
 data/**
 !data/**/
 !data/raw/sources.csv
 !data/golden/*.csv
+
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+dist/
+build/
+*.egg-info/
+.DS_Store
+
+# External TrackNetV3 checkout (SPEC §4: do not vendor into third_party/)
+/external/

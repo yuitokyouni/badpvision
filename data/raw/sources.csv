@@ -1,2 +1,3 @@
 video_id,url,date,notes
 iSq7IzRu928,https://youtu.be/iSq7IzRu928,2026-07-23,桃田-アントンセン世界バドミントン選手権2019
+iSq7IzRu928_clip90,,2026-07-23,"clip, 派生元iSq7IzRu928; ユーザーがローカルで ffmpeg -ss 60 -t 90 により作成"
