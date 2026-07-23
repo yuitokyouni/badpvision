@@ -4,6 +4,7 @@
 
 ## 前提
 
+- **実行環境**: ユーザーマシン上のローカル作業コピー(SPEC §8)。実データ依存の完了条件は Cloud/リモート Agent では扱わない。
 - Python 3.11（`uv` 管理）
 - システムに `ffmpeg` が必要（subprocess 呼び出し）
 - TrackNetV3 は本リポジトリに同梱しない。推論前に外部 clone する:
@@ -33,7 +34,8 @@ uv run rallycv eval <video>
 uv run rallycv run <video> --stages ingest,shuttle,hits,rallies,export
 ```
 
-入力動画は `data/raw/`、ソース一覧は `data/raw/sources.csv`、ゴールデン CSV は `data/golden/`、出力は `data/out/` と `docs/qc/`。
+入力動画は `data/raw/`（ターミナルで存在確認）、ソース一覧は `data/raw/sources.csv`、ゴールデン CSV は `data/golden/`、出力は `data/out/` と `docs/qc/`。
+M2/M3 の反復は `*_clip90.mp4` などの短尺クリップ、本番のみフル動画。
 
 ## 評価（eval）の読み方
 

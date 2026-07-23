@@ -1,16 +1,19 @@
 # TODO.md — 未決事項・停止理由
 
-## 方針更新(済): TrackNetV3 は同梱しない
+## Cloud Agent 作業の終了(このブランチ)
 
-- SPEC §2 / §4 / §6 を更新済み: `third_party/` へベンダーせず、`git clone` → `external/TrackNetV3`(gitignored) またはリポジトリ外パスを `shuttle.repo` で参照する。
-- 補足: 公式 upstream `qaz812345/TrackNetV3` は現時点の GitHub API では `license: MIT` と出るが、同梱・再配布を避ける外部参照方式を採用する(ユーザー指示)。
+- 実行環境の前提を SPEC §8 に明文化済み。以後の M1–M4/M6(実データ依存)は
+  **ローカル Agent** で継続する。Cloud Agent は実データの外部取得・代替完了をしない。
+- ローカル手順:
+  1. `git fetch && git checkout cursor/m0-scaffold-30d5` (または PR を merge)
+  2. `data/raw/` に実 mp4 があることをターミナルで確認
+  3. M2/M3 用に 90 秒クリップを切る例:
+     `ffmpeg -ss 60 -t 90 -i data/raw/iSq7IzRu928.mp4 -c copy data/raw/iSq7IzRu928_clip90.mp4`
+  4. `sources.csv` にクリップ行を追加(notes: `clip, 派生元iSq7IzRu928`)
+  5. 同じプロンプトでローカル Agent に M1 完了条件から再開
 
-## 停止: M1 完了条件 — 実 mp4 未配置
+## 方針更新(済)
 
-- `data/raw/sources.csv` は取得済み(main からマージ)。エントリ:
-  - `iSq7IzRu928` → `https://youtu.be/iSq7IzRu928`
-- しかし `data/raw/*.mp4` はまだ無い。SPEC §8 は実動画を `data/raw/` に置く前提。
-- **次のアクション候補**(どれか指示ください):
-  1. エージェントが `sources.csv` の URL から yt-dlp 等で `data/raw/iSq7IzRu928.mp4` を取得して M1 検証を続行する
-  2. ユーザーが手元の mp4 を別経路(添付 / 直置き URL)で渡す
-- 合成データでの完了扱いは禁止のまま。
+- TrackNetV3: `third_party/` 同梱禁止。`external/` clone + `shuttle.repo` 参照。
+- data/: 原則 gitignore。例外は `raw/sources.csv` と `golden/*.csv`。
+- 合成 testsrc クリップは `tests/fixtures/` のみ(完了条件の代替禁止)。
