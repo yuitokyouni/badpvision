@@ -14,6 +14,6 @@ def test_help_lists_all_commands():
 
 
 def test_pending_command_fails_loudly():
-    r = CliRunner().invoke(main, ["calib", "x.mp4"])
+    r = CliRunner().invoke(main, ["players", "x.mp4"])
     assert r.exit_code != 0
-    assert "M7" in r.output
+    assert "M8" in r.output

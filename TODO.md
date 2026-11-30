@@ -6,7 +6,8 @@
 |---|---|---|
 | M0 | 完了 | `uv run pytest -q` 緑 / `uv run rallycv --help` が 11 サブコマンドを列挙 |
 | M1 | 完了(条件付き。Q2 参照) | 実動画(iPhone MOV, HLG)で、既定設定では HDR 停止メッセージが出ることを確認。`hdr_policy: tonemap` の設定で 2 回実行し、2 回目がキャッシュヒットでスキップされることを確認 |
-| M7 | 未着手 | 次に着手する(SPEC 1.1 の順序) |
+| M7 | 実装途中 | `calib.py`(H・LOO・条件数・精度マップ・誤差楕円・QC)と `rallycv calib` は実装済み・単体テスト済み。`tools/calib/calib_v1.html` は未作成。実動画は奥ハーフの点が取れないため、正式な calib は仕様どおり停止する(Q5) |
+| M8 | 停止 | 重みファイル待ち(Q4) |
 
 M1 の実測(video_hash `4eb8ef13a975`, ingest config_hash `c6a1fc26`):
 1 回目 5 分 49 秒(4 CPU、トーンマップ込み)→ 1920×1080, 30 fps CFR, 10164 フレーム, 338.80 秒(元 338.82 秒)、出力は H.264 yuv420p / bt709、音声は aac のみ。
@@ -18,6 +19,18 @@ M1 の実測(video_hash `4eb8ef13a975`, ingest config_hash `c6a1fc26`):
 - M7 の完了には、ユーザーが `tools/calib/calib_v1.html`(M7 で作成)でクリックした `data/raw/{video_id}.calib.json` が必要(SPEC 8 章)。
 
 ## 質問(ユーザーの判断が必要)
+
+### Q4. keypointrcnn の重みファイル(M8 と俯瞰アニメーションの前提)
+
+`data/models/keypointrcnn_resnet50_fpn_coco.pth` が必要。エージェントが download.pytorch.org から取得しようとしたところ、実行環境の権限設定で拒否された(SPEC 4 章の自動ダウンロード禁止と同じ方向の判断なので、回避していない)。
+次のどちらかが必要: (a) ユーザーが `https://download.pytorch.org/models/keypointrcnn_resnet50_fpn_coco-fc266e95.pth` を取得して上記パスに置く、(b) エージェントが手動で取得することをユーザーが許可する。
+
+### Q5. この動画は奥ハーフの交点が取れない
+
+中央値背景(61 フレーム)で青ライン画素を探したが、奥ハーフ(画像 v ≈ 693–714 px の約 20 px の帯)では青ラインが検出できなかった(床の反射とすれすれの角度のため)。SPEC 3.6 手順 1(奥側 2 点以上)を満たせないので、正式な `rallycv calib` はこの動画では停止する。
+暫定キャリブレーション(エージェントが選んだ手前 5 点 + ポスト 2 点。奥側は外挿)の QC を `docs/qc/西澤松崎vs塚崎長谷川のコピー_calib_provisional.png` に置いた: rms 1.23 px、LOO rms 8.34 px(上限 6 px を超過。x0_y0・post_R を抜くと 13–17 px ずれる = 奥側の H が不安定)、err_m side0 0.32 m / side1 1.02 m、low_precision [1]。
+この err_m は画素誤差 σ=4 px の伝播だけで、H 自体の不確かさ(外挿)は含まない。奥側の実際の誤差はこれより大きい。
+ユーザーの判断: (a) 撮り直す(推奨)、(b) この動画では奥ハーフを使わない前提で、手前だけの分析を許すよう SPEC を変える(両サイド条件の緩和)、(c) ユーザーが元動画で奥側の交点を見つけてクリックする(calib_v1.html 完成後)。
 
 ### Q1. players_d の欠測 NaN を JSON でどう表すか(M8 / M11 に影響)
 

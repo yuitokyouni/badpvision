@@ -13,7 +13,7 @@ log = logging.getLogger("rallycv")
 
 # 未実装ステージ -> 担当マイルストーン(SPEC 5 章)。実装したら該当コマンドを置き換える。
 _PENDING = {
-    "calib": "M7", "players": "M8", "shuttle": "M2", "hits": "M3", "rallies": "M3",
+    "players": "M8", "shuttle": "M2", "hits": "M3", "rallies": "M3",
     "attribute": "M9", "analyze": "M10", "export": "M6", "eval": "M4", "run": "M6",
 }
 
@@ -58,6 +58,26 @@ def ingest(cfg: dict, videos: tuple[Path, ...], force: bool) -> None:
             click.echo(f"[停止] {v}\n{e}", err=True)
     if failed:
         raise SystemExit(1)
+
+
+@main.command()
+@click.argument("video", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--points", "points", type=click.Path(exists=True, dir_okay=False, path_type=Path), default=None,
+              help="calib.json(既定: data/raw/{video_id}.calib.json)")
+@click.option("--force", is_flag=True, help="キャッシュを無視して再計算")
+@click.pass_obj
+def calib(cfg: dict, video: Path, points: Path | None, force: bool) -> None:
+    """M7 キャリブレーション: calib.json → H・精度マップ・QC 画像。"""
+    from .calib import CalibError, run
+    from .ingest import IngestError
+
+    try:
+        r = run(video, cfg, force=force, calib_json=points)
+    except (CalibError, IngestError) as e:
+        raise click.ClickException(str(e)) from e
+    m = r.meta()
+    click.echo(f"rms {m['rms_px']} px / loo {m['loo_rms_px']} px / err_m side0 {m['err_m_side0']} m, "
+               f"side1 {m['err_m_side1']} m / low_precision {m['low_precision']}")
 
 
 def _pending(name: str, milestone: str) -> None:
