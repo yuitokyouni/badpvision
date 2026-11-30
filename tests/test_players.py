@@ -23,8 +23,11 @@ def _dets(paths_xy, frames, swap_order=False):
         for j in order:
             u, v = calib.project(H, paths_xy[j][t:t + 1])[0]
             kps = np.zeros((17, 3), np.float32)
-            kps[15] = (u - 5, v, 0.9)
-            kps[16] = (u + 5, v, 0.9)
+            r = CP["sole_ratio"]
+            kps[15] = (u - 5, v - r * 100, 0.9)   # 足首 → 靴底は ratio × すね長(100 px)下
+            kps[16] = (u + 5, v - r * 100, 0.9)
+            kps[13] = (u - 5, v - r * 100 - 100, 0.9)
+            kps[14] = (u + 5, v - r * 100 - 100, 0.9)
             rec["frame"].append(f)
             rec["box"].append([u - 20, v - 100, u + 20, v + 2])
             rec["score"].append(0.95)
@@ -52,14 +55,34 @@ def _paths(T=40):
     ])
 
 
-def test_foot_point_rules():
-    box = np.array([0, 0, 10, 100.0])
+def test_sole_points_rules():
     k = np.zeros((17, 3))
-    assert np.allclose(players.foot_point(k, box, 0.3), [5, 100])
-    k[15] = (2, 90, 0.9)
-    assert np.allclose(players.foot_point(k, box, 0.3), [2, 90])
-    k[16] = (8, 94, 0.9)
-    assert np.allclose(players.foot_point(k, box, 0.3), [5, 92])
+    r = 0.25
+    assert np.isnan(players.sole_points(k, 0.3, r)).all()            # 足首が無い
+    k[15] = (10, 100, 0.9)
+    assert np.isnan(players.sole_points(k, 0.3, r)).all()            # 膝が無ければすね長が分からない
+    k[13] = (10, 60, 0.9)                                            # すね長 40
+    sp = players.sole_points(k, 0.3, r)
+    assert np.allclose(sp[0], [10, 110]) and np.isnan(sp[1]).all()
+    k[16] = (30, 90, 0.9)                                            # 右膝が無い → 左のすね長を使う
+    assert np.allclose(players.sole_points(k, 0.3, r)[1], [30, 100])
+    k[14] = (30, 10, 0.9)                                            # 右のすね長 80
+    assert np.allclose(players.sole_points(k, 0.3, r)[1], [30, 110])
+
+
+def test_position_is_mean_of_two_soles_in_court():
+    k = np.zeros((1, 17, 3), np.float32)
+    r = CP["sole_ratio"]
+    soles_xy = np.array([[2.0, 3.0], [2.6, 3.4]])
+    soles_px = calib.project(H, soles_xy)
+    for i, (a, kn) in enumerate(((15, 13), (16, 14))):
+        k[0, a] = (*(soles_px[i] - [0, r * 80]), 0.9)
+        k[0, kn] = (*(soles_px[i] - [0, r * 80 + 80]), 0.9)
+    d = players.Dets(np.array([0]), np.array([0]), np.array([[0, 0, 1, 1]], np.float32),
+                     np.array([0.99], np.float32), k, np.zeros((1, 128), np.float32))
+    px, feet, xy = players.feet_of(d, H, CP)
+    assert np.allclose(feet[0], soles_xy, atol=1e-4)
+    assert np.allclose(xy[0], soles_xy.mean(0), atol=1e-4)
 
 
 def test_gate_excludes_outside_court():
@@ -94,7 +117,8 @@ def test_expand_interpolates_short_gaps_only():
     fr = np.array([0, 2, 4, 30, 32])
     xy = np.full((5, 1, 2), np.nan)
     xy[:, 0] = [[0, 0], [1, 0], [2, 0], [3, 0], [4, 0]]
-    tr = players.Track(fr, np.zeros((5, 1), int), xy, xy.copy(), np.full((5, 1), 0.9), np.zeros((5, 1), bool))
+    nan4 = np.full((5, 1, 2, 2), np.nan)
+    tr = players.Track(fr, np.zeros((5, 1), int), xy, nan4, nan4.copy(), np.full((5, 1), 0.9), np.zeros((5, 1), bool))
     raw, sm, conf = players.expand(tr, 40, 30, {**CP, "smooth_win": 3})
     assert raw[1, 0, 0] == 0.5 and conf[1, 0] > 0
     assert np.isnan(raw[10, 0, 0]) and conf[10, 0] == 0          # 4 → 30 は 26 フレーム > 0.5 s

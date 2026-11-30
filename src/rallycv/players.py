@@ -27,6 +27,7 @@ STAGE = "players"
 KP_SHOULDERS = (5, 6)
 KP_HIPS = (11, 12)
 KP_ANKLES = (15, 16)
+KP_KNEES = (13, 14)
 HIST_BINS = (16, 8)  # 外観テンプレート: HSV の H × S ヒストグラム
 
 
@@ -85,11 +86,27 @@ def torso_hist(img_bgr: np.ndarray, kps: np.ndarray, box: np.ndarray, kp_thr: fl
     return (hist / s if s > 0 else hist).astype(np.float32)
 
 
-def foot_point(kps: np.ndarray, box: np.ndarray, kp_thr: float) -> np.ndarray:
-    """SPEC 3.7: 両足首 → 中点、片方 → その点、無し → bbox 下辺中点。"""
-    ok = [k for k in KP_ANKLES if kps[k, 2] >= kp_thr]
-    if ok:
-        return kps[ok, :2].mean(0)
+def sole_points(kps: np.ndarray, kp_thr: float, ratio: float) -> np.ndarray:
+    """SPEC 3.7(v1.1): 左右の靴底点 (2, 2) px。作れない脚の行は NaN。
+
+    足首を画像の下方向へ ratio × すね長(同じ脚の膝–足首の画素距離)だけ下げる。
+    膝が無い脚は反対の脚のすね長を使う。
+    """
+    out = np.full((2, 2), np.nan)
+    shank = [np.nan, np.nan]
+    for i, (a, k) in enumerate(zip(KP_ANKLES, KP_KNEES)):
+        if kps[a, 2] >= kp_thr and kps[k, 2] >= kp_thr:
+            shank[i] = float(np.hypot(*(kps[k, :2] - kps[a, :2])))
+    for i, a in enumerate(KP_ANKLES):
+        if kps[a, 2] < kp_thr:
+            continue
+        L = shank[i] if np.isfinite(shank[i]) else shank[1 - i]
+        if np.isfinite(L):
+            out[i] = kps[a, :2] + np.array([0.0, ratio * L])
+    return out
+
+
+def bbox_foot(box: np.ndarray) -> np.ndarray:
     return np.array([(box[0] + box[2]) / 2, box[3]], float)
 
 
@@ -186,23 +203,47 @@ def in_gate(xy: np.ndarray, cp: dict[str, Any]) -> np.ndarray:
 
 @dataclass
 class FrameDets:
-    idx: np.ndarray    # Dets 内のインデックス
-    foot_px: np.ndarray
-    xy: np.ndarray     # コート座標(m)
+    idx: np.ndarray      # Dets 内のインデックス
+    foot_px: np.ndarray  # (m, 2, 2) 左右の靴底点(画素)。作れない脚は NaN
+    feet: np.ndarray     # (m, 2, 2) 左右の靴底点(コート座標 m)
+    xy: np.ndarray       # (m, 2) 選手の位置 = 靴底点のコート座標の平均
+
+
+def feet_of(d: Dets, H: np.ndarray, cp: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """全検出の (靴底画素 (N,2,2), 靴底コート (N,2,2), 位置 (N,2))。
+
+    靴底点が 1 点も作れない検出は bbox 下辺中点を両足の代わりに使う(SPEC 3.7)。
+    """
+    kp_thr, ratio = float(cp["kp_thr"]), float(cp["sole_ratio"])
+    N = len(d.score)
+    px = np.full((N, 2, 2), np.nan)
+    for i in range(N):
+        sp = sole_points(d.kps[i], kp_thr, ratio)
+        if not np.isfinite(sp).any():
+            sp = np.tile(bbox_foot(d.box[i]), (2, 1))
+        px[i] = sp
+    feet = np.full((N, 2, 2), np.nan)
+    flat = px.reshape(-1, 2)
+    ok = np.isfinite(flat[:, 0])
+    if ok.any():
+        f2 = feet.reshape(-1, 2)
+        f2[ok] = calib.unproject(H, flat[ok])
+        feet = f2.reshape(N, 2, 2)
+    with np.errstate(invalid="ignore"):
+        xy = np.nanmean(feet, axis=1) if N else np.zeros((0, 2))
+    return px, feet, xy
 
 
 def gated(d: Dets, H: np.ndarray, cp: dict[str, Any]) -> dict[int, FrameDets]:
     """推論フレームごとに、スコアとコート内ゲートを通った検出を返す。"""
-    kp_thr = float(cp["kp_thr"])
-    feet = np.array([foot_point(k, b, kp_thr) for k, b in zip(d.kps, d.box)]).reshape(-1, 2)
-    xy = calib.unproject(H, feet) if len(feet) else np.zeros((0, 2))
+    px, feet, xy = feet_of(d, H, cp)
     # カメラの後方(地平線より上)に写る点は射影が反転するため除外する
-    w = (np.c_[xy, np.ones(len(xy))] @ H.T)[:, 2] if len(xy) else np.zeros(0)
-    ok = (d.score >= float(cp["det_thr"])) & in_gate(xy, cp) & (w > 0)
+    w = (np.c_[np.nan_to_num(xy), np.ones(len(xy))] @ H.T)[:, 2] if len(xy) else np.zeros(0)
+    ok = (d.score >= float(cp["det_thr"])) & np.isfinite(xy[:, 0]) & in_gate(np.nan_to_num(xy, nan=-1e9), cp) & (w > 0)
     out = {}
     for f in d.frames:
         sel = np.flatnonzero((d.frame == f) & ok)
-        out[int(f)] = FrameDets(sel, feet[sel], xy[sel])
+        out[int(f)] = FrameDets(sel, px[sel], feet[sel], xy[sel])
     return out
 
 
@@ -270,7 +311,8 @@ class Track:
     frames: np.ndarray   # 推論フレーム
     det: np.ndarray      # (T, n) 検出インデックス、欠測 -1
     xy: np.ndarray       # (T, n, 2) コート座標、欠測 NaN
-    px: np.ndarray       # (T, n, 2) 足元画素、欠測 NaN
+    px: np.ndarray       # (T, n, 2, 2) 左右の靴底点(画素)、欠測 NaN
+    feet: np.ndarray     # (T, n, 2, 2) 左右の靴底点(コート座標)、欠測 NaN
     conf: np.ndarray     # (T, n)
     disagree: np.ndarray  # (T, n) 前後のシードからの追跡結果が食い違う
 
@@ -322,7 +364,8 @@ def track(d: Dets, H: np.ndarray, roster: Roster, cp: dict[str, Any], fps: int) 
         det[m, i], det[m, j] = det[m, j].copy(), det[m, i].copy()
         dis[m, i], dis[m, j] = dis[m, j].copy(), dis[m, i].copy()
     xy = np.full((T, n, 2), np.nan)
-    px = np.full((T, n, 2), np.nan)
+    px = np.full((T, n, 2, 2), np.nan)
+    feet = np.full((T, n, 2, 2), np.nan)
     conf = np.zeros((T, n))
     for t, f in enumerate(frames):
         fd = gd[f]
@@ -333,8 +376,9 @@ def track(d: Dets, H: np.ndarray, roster: Roster, cp: dict[str, Any], fps: int) 
                 q = lst.index(k)
                 xy[t, j] = fd.xy[q]
                 px[t, j] = fd.foot_px[q]
+                feet[t, j] = fd.feet[q]
                 conf[t, j] = d.score[k]
-    return Track(fr, det, xy, px, conf, dis)
+    return Track(fr, det, xy, px, feet, conf, dis)
 
 
 def expand(tr: Track, F: int, fps: int, cp: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -446,7 +490,7 @@ def render_topdown(video: Path, out_mp4: Path, tr: Track, sm: np.ndarray, H: np.
             if np.isfinite(q[0]):
                 cov = calib.error_cov(H, [q], sigma_px)[0]
                 if np.all(np.isfinite(cov)):
-                    # 俯瞰図は x と y の縮尺が異なるため、楕円は輪郭点を写して描く
+                    # 1σ 楕円の輪郭点をコート座標で作って写す
                     w_, V = np.linalg.eigh(cov)
                     th = np.linspace(0, 2 * np.pi, 48)
                     ring = q + (V @ (np.sqrt(np.maximum(w_, 0))[:, None] * np.vstack([np.cos(th), np.sin(th)]))).T
@@ -461,11 +505,17 @@ def render_topdown(video: Path, out_mp4: Path, tr: Track, sm: np.ndarray, H: np.
                 _txt(pan, lab, (c[0] + 10, c[1] + 5), 0.45, col)
                 if tr.disagree[t, j]:
                     cv2.circle(pan, c, 11, (0, 0, 255), 2, cv2.LINE_AA)
-            pxq = tr.px[t, j] if tr.frames[t] == f else np.array([np.nan, np.nan])
-            if np.isfinite(pxq[0]):
-                cpx = (int(pxq[0] * sc), int(pxq[1] * sc))
-                cv2.circle(v, cpx, 5, col, -1, cv2.LINE_AA)
-                _txt(v, lab, (cpx[0] + 6, cpx[1] - 6), 0.45, col)
+            if tr.frames[t] == f:
+                # 観測した左右の靴底点(映像と俯瞰図の両方に小さく描く)
+                for ft in tr.feet[t, j]:
+                    if np.isfinite(ft[0]):
+                        cv2.circle(pan, P(*ft), 3, col, 1, cv2.LINE_AA)
+                pts = [p for p in tr.px[t, j] if np.isfinite(p[0])]
+                for p in pts:
+                    cv2.circle(v, (int(p[0] * sc), int(p[1] * sc)), 4, col, -1, cv2.LINE_AA)
+                if pts:
+                    m = np.mean(pts, 0)
+                    _txt(v, lab, (int(m[0] * sc) + 8, int(m[1] * sc) - 8), 0.45, col)
         _txt(v, f"t={f / fps:7.2f}s  f={f}", (10, vh - 12), 0.55)
         _txt(pan, "ellipse = 1 sigma position error", (10, ph - 10), 0.4, (220, 220, 220))
         canvas = np.zeros((max(vh, ph), vw + pw, 3), np.uint8)

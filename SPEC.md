@@ -197,7 +197,10 @@ calib_v1.html の仕様:
 - 検出と姿勢: torchvision `keypointrcnn_resnet50_fpn`(既存依存の範囲内)。重みは `players.weights` のローカルパスから `load_state_dict` で読む(自動ダウンロード禁止)。出典とライセンスは NOTICE に記録する。
 - 推論間引き: 約 `players.target_hz` Hz になるフレーム間隔で推論する(間隔 = round(fps / target_hz))。欠測 ≤ `players.max_gap_s` は線形補間、それ以上は NaN。`players.amp: true` のとき CUDA 上で autocast(fp16)を使う。
 - 中断再開: `players.chunk_s` 秒ごとに部分結果を work 内のチャンクファイルとして書き、再実行時は完了済みチャンクを飛ばす(Colab などのセッション切断に備える)。shuttle ステージも同じ方式とする。
-- 足元点: COCO の足首キーポイント(15, 16)が両方スコア ≥ `players.kp_thr` ならその中点、片方ならその点、無ければ bbox 下辺中点。足首は床から数 cm 上にあるためわずかなバイアスが残る。v1 では補正しない(README に記載)。
+- 足元点(v1.1 で変更。ユーザー判断): 1 人につき左右 2 点の靴底点を観測する。各脚について、足首キーポイント(15, 16)を画像の下方向へ `players.sole_ratio` × すね長(同じ脚の膝 13/14 と足首の画素距離)だけ下げた点を靴底点とする。膝が無い脚は反対の脚のすね長を使う。足首と膝の判定はスコア ≥ `players.kp_thr`。2 点をそれぞれコート座標に写し、その平均を選手の位置とする。靴底点が 1 点も作れない検出は bbox 下辺中点を使う。
+  - 理由: 床すれすれの撮影では、足首(床から約 7 cm)と靴底の画素差が奥側で 10–15 px あり、奥行き 3 m 前後の誤差になった(TODO Q8)。bbox 下端は光沢床への映り込みを含むことがあり使えない。
+  - `sole_ratio` の初期値 0.24 は、実動画の 12 足(手前・奥)で目視した 足首→靴底 / すね長 の平均(範囲 0.20–0.28)。
+  - 片足を上げている瞬間は、その足の靴底点が床から浮くため奥側へずれる。v1.1 では補正しない。
 - コート内ゲート: 足元点をコート座標に写し、コートを側方 `players.margin_side`、後方 `players.margin_back` 広げた領域の外にある検出と、スコア < `players.det_thr` の検出を捨てる(隣のコートの人や観客を除外するため)。
 - roster(人手): `data/raw/{video_id}.roster.yaml`
 
@@ -362,7 +365,7 @@ calib:   { min_pts: 6, max_cond: 1.0e+7, max_rms_px: 3.0, max_loo_rms_px: 6.0,
            sigma_px: 4.0, max_err_m: 0.5 }
 players: { weights: "data/models/keypointrcnn_resnet50_fpn_coco.pth",
            target_hz: 15, amp: true, chunk_s: 60, max_gap_s: 0.5, det_thr: 0.7, kp_thr: 0.3,
-           margin_side: 1.0, margin_back: 2.5,
+           sole_ratio: 0.24, margin_side: 1.0, margin_back: 2.5,
            lambda_app: 2.0, max_cost: 3.0, smooth_win: 9 }
 shuttle: { weights: "data/models/TrackNet_best.pt",
            inpaint_weights: "data/models/InpaintNet_best.pt",
