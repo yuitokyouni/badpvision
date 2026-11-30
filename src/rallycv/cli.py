@@ -85,16 +85,17 @@ def calib(cfg: dict, video: Path, points: Path | None, force: bool) -> None:
 @click.option("--roster", "roster_path", type=click.Path(exists=True, dir_okay=False, path_type=Path),
               default=None, help="roster.yaml(既定: data/raw/{video_id}.roster.yaml)")
 @click.option("--force", is_flag=True, help="キャッシュを無視して再計算(検出チャンクは再利用)")
+@click.option("--detect-only", is_flag=True, help="検出と外観特徴だけを実行する(calib・roster 不要)")
 @click.pass_obj
-def players(cfg: dict, video: Path, roster_path: Path | None, force: bool) -> None:
+def players(cfg: dict, video: Path, roster_path: Path | None, force: bool, detect_only: bool) -> None:
     """M8 選手の検出・追跡: players.npz と俯瞰アニメーション QC。"""
     from .calib import CalibError
     from .ingest import IngestError
-    from .players import PlayersError, run
+    from .players import PlayersError, run, run_detect_only
     from .roster import RosterError
 
     try:
-        out = run(video, cfg, force=force, roster_path=roster_path)
+        out = run_detect_only(video, cfg) if detect_only else run(video, cfg, force=force, roster_path=roster_path)
     except (CalibError, IngestError, PlayersError, RosterError) as e:
         raise click.ClickException(str(e)) from e
     click.echo(str(out))

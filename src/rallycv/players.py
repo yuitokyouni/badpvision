@@ -753,6 +753,30 @@ def errors_for(H: np.ndarray, xy: np.ndarray, sigma_px: float) -> np.ndarray:
     return out.reshape(F, n)
 
 
+def det_dir_of(cfg: dict[str, Any], vh: str) -> Path:
+    """検出チャンクの置き場所。roster・calib に依存しないので、それらを直しても再推論しない。"""
+    from . import cache
+
+    cp = cfg["players"]
+    return cache.work_root(cfg) / vh / "players_det" / cache.config_hash(
+        {k: cp[k] for k in ("weights", "target_hz", "chunk_s", "det_thr", "kp_thr")})
+
+
+def run_detect_only(video: str | Path, cfg: dict[str, Any]) -> Path:
+    """検出(と外観特徴)だけを実行する。GPU のある別環境(Colab 等)で回し、チャンクを持ち帰る用途。"""
+    from . import cache, ingest
+
+    src = Path(video)
+    vh = cache.video_hash(src)
+    meta, vpath = ingest.load_meta(cfg, vh)
+    cp = dict(cfg["players"])
+    dd = det_dir_of(cfg, vh)
+    dd.mkdir(parents=True, exist_ok=True)
+    paths = detect(vpath, meta.fps, meta.F, cp, dd)
+    add_appearance(vpath, paths, cp)
+    return dd
+
+
 def run(video: str | Path, cfg: dict[str, Any], force: bool = False,
         roster_path: str | Path | None = None, qc_dir: str | Path = "docs/qc") -> Path:
     from . import cache, ingest
@@ -773,9 +797,7 @@ def run(video: str | Path, cfg: dict[str, Any], force: bool = False,
     out = stage.dir / "players.npz"
     if not stage.prepare(force=force):
         return out
-    # 検出チャンクは roster に依存しないので、roster を直しても再推論しない場所に置く
-    det_dir = cache.work_root(cfg) / vh / "players_det" / cache.config_hash(
-        {k: cp[k] for k in ("weights", "target_hz", "chunk_s", "det_thr", "kp_thr")})
+    det_dir = det_dir_of(cfg, vh)
     det_dir.mkdir(parents=True, exist_ok=True)
     paths = detect(vpath, meta.fps, meta.F, cp, det_dir)
     add_appearance(vpath, paths, cp)
