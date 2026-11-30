@@ -388,9 +388,9 @@ def _track_dir(frames: list[int], gd: dict[int, FrameDets], d: Dets, init: dict[
                tmpl: dict[int, np.ndarray] | None = None) -> dict[int, dict[int, int]]:
     """frames の順に追跡する(frames[0] はシード時刻)。戻り値: frame -> {slot: det idx}。
 
-    コスト = 予測とのマハラノビス距離(観測誤差と予測の不確かさの合計で割った距離、単位 σ)
-             + lambda_app × 外観距離。コスト ≤ max_cost は通常の更新、max_cost < コスト ≤ max_cost_loose は
-    ID を割り当てたうえで観測の重みを下げて更新、それを超えると欠測扱い。
+    割り当て(Hungarian)のコスト = 予測とのマハラノビス距離(単位 σ)+ lambda_app × 外観距離。
+    採否はマハラノビス距離だけで判定する: ≤ max_cost は通常の更新、≤ max_cost_loose は観測の重みを
+    下げて更新、それを超えると欠測扱い(外観距離で正しい割り当てまで棄却しないため)。
     見失っている間は予測の不確かさが増え、再捕捉しやすくなる。
     """
     lam, max_cost, loose = float(cp["lambda_app"]), float(cp["max_cost"]), float(cp["max_cost_loose"])
@@ -416,7 +416,8 @@ def _track_dir(frames: list[int], gd: dict[int, FrameDets], d: Dets, init: dict[
         act = [s for s in slots if s in st]
         res: dict[int, int] = {}
         if act and len(fd.idx):
-            C = np.zeros((len(act), len(fd.idx)))
+            C = np.zeros((len(act), len(fd.idx)))   # 割り当ての順位付け用(位置 + 外観)
+            M = np.full((len(act), len(fd.idx)), 1e9)  # 採否の判定用(位置のマハラノビス距離のみ)
             for i, s in enumerate(act):
                 x, P = st[s]
                 for j, k in enumerate(fd.idx):
@@ -424,16 +425,17 @@ def _track_dir(frames: list[int], gd: dict[int, FrameDets], d: Dets, init: dict[
                     if (side[s] == 0 and y > cm.NET_Y + net_m) or (side[s] == 1 and y < cm.NET_Y - net_m):
                         C[i, j] = 1e9  # ネットの反対側の検出には割り当てない
                         continue
-                    C[i, j] = _maha(x, P, fd.xy[j], fd.R[j]) + lam * app_dist(d.app[k], tmpl[s], sig)
+                    M[i, j] = _maha(x, P, fd.xy[j], fd.R[j])
+                    C[i, j] = M[i, j] + lam * app_dist(d.app[k], tmpl[s], sig)
             r, c = linear_sum_assignment(C)
             for i, j in zip(r, c):
                 s = act[i]
-                if C[i, j] <= max_cost:
+                if M[i, j] <= max_cost:
                     st[s] = _kf_update(*st[s], fd.xy[j], fd.R[j])
                     res[s] = int(fd.idx[j])
-                elif C[i, j] <= loose:
-                    # 外れ値寄りの観測: ID は割り当てるが、位置の更新では重みを下げる(誤差を (C/max_cost)² 倍)
-                    st[s] = _kf_update(*st[s], fd.xy[j], fd.R[j] * (C[i, j] / max_cost) ** 2)
+                elif M[i, j] <= loose:
+                    # 外れ値寄りの観測: ID は割り当てるが、位置の更新では重みを下げる(誤差を (M/max_cost)² 倍)
+                    st[s] = _kf_update(*st[s], fd.xy[j], fd.R[j] * (M[i, j] / max_cost) ** 2)
                     res[s] = int(fd.idx[j])
         out[f] = res
     return out
