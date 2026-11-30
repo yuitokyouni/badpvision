@@ -323,10 +323,11 @@ def _track_dir(frames: list[int], gd: dict[int, FrameDets], d: Dets, init: dict[
     """frames の順に追跡する(frames[0] はシード時刻)。戻り値: frame -> {slot: det idx}。
 
     コスト = 予測とのマハラノビス距離(観測誤差と予測の不確かさの合計で割った距離、単位 σ)
-             + lambda_app × 外観距離。max_cost を超える割り当ては欠測扱い。
+             + lambda_app × 外観距離。コスト ≤ max_cost は通常の更新、max_cost < コスト ≤ max_cost_loose は
+    ID を割り当てたうえで観測の重みを下げて更新、それを超えると欠測扱い。
     見失っている間は予測の不確かさが増え、再捕捉しやすくなる。
     """
-    lam, max_cost = float(cp["lambda_app"]), float(cp["max_cost"])
+    lam, max_cost, loose = float(cp["lambda_app"]), float(cp["max_cost"]), float(cp["max_cost_loose"])
     acc, v0 = float(cp["accel_sigma"]), float(cp["v0_sigma"])
     tmpl = {s: d.hist[init[s]] for s in init}
     fd0 = gd[frames[0]]
@@ -352,9 +353,13 @@ def _track_dir(frames: list[int], gd: dict[int, FrameDets], d: Dets, init: dict[
                     C[i, j] = _maha(x, P, fd.xy[j], fd.R[j]) + lam * bhattacharyya(tmpl[s], d.hist[k])
             r, c = linear_sum_assignment(C)
             for i, j in zip(r, c):
+                s = act[i]
                 if C[i, j] <= max_cost:
-                    s = act[i]
                     st[s] = _kf_update(*st[s], fd.xy[j], fd.R[j])
+                    res[s] = int(fd.idx[j])
+                elif C[i, j] <= loose:
+                    # 外れ値寄りの観測: ID は割り当てるが、位置の更新では重みを下げる(誤差を (C/max_cost)² 倍)
+                    st[s] = _kf_update(*st[s], fd.xy[j], fd.R[j] * (C[i, j] / max_cost) ** 2)
                     res[s] = int(fd.idx[j])
         out[f] = res
     return out
@@ -362,6 +367,21 @@ def _track_dir(frames: list[int], gd: dict[int, FrameDets], d: Dets, init: dict[
 
 def rts_smooth(frames: np.ndarray, z: np.ndarray, R: np.ndarray, cp: dict[str, Any], fps: int
                ) -> tuple[np.ndarray, np.ndarray]:
+    """頑健な RTS 平滑化。平滑後の軌跡から robust_k σ を超えて離れた観測は、誤差を (r/k)² 倍して再平滑化する。"""
+    k = float(cp["robust_k"])
+    Rw = R.copy()
+    for _ in range(int(cp["robust_iter"])):
+        pos, cov = _rts_once(frames, z, Rw, cp, fps)
+        ok = np.isfinite(z[:, 0]) & np.isfinite(pos[:, 0])
+        for t in np.flatnonzero(ok):
+            nu = z[t] - pos[t]
+            r = float(np.sqrt(max(nu @ np.linalg.solve(R[t], nu), 0.0)))
+            Rw[t] = R[t] * max(1.0, (r / k) ** 2)
+    return _rts_once(frames, z, Rw, cp, fps)
+
+
+def _rts_once(frames: np.ndarray, z: np.ndarray, R: np.ndarray, cp: dict[str, Any], fps: int
+              ) -> tuple[np.ndarray, np.ndarray]:
     """観測列(欠測 NaN)を Kalman フィルタ + RTS 平滑化する。戻り値: 位置 (T,2), 共分散 (T,2,2)。
 
     最初と最後の観測の外側は NaN。

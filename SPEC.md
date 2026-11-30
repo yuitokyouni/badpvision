@@ -219,9 +219,9 @@ swaps:                       # QC で見つけた ID 入れ替わりの訂正。
   - { t: 312.4, slots: [0, 1] }
 ```
 
-- 追跡(v1.1 で変更): シード時刻に各スロットを最近傍の検出に結び付け、外観テンプレート(胴体領域 = 肩・腰キーポイントで囲む領域の HSV ヒストグラム)を初期化する。各スロットは等速モデルの Kalman フィルタで状態(位置・速度)を持つ。加速度は白色雑音 σ = `players.accel_sigma`(m/s²)、初期速度の不確かさは `players.v0_sigma`(m/s)。観測の誤差共分散は 3.6 の精度マップ(sigma_px² · J Jᵀ)に下限 `players.meas_floor_m`² を足したもの。以降のフレームは、スロット × 検出のコスト = 予測とのマハラノビス距離(単位 σ) + `players.lambda_app` × 外観距離(Bhattacharyya)として `scipy.optimize.linear_sum_assignment` で割り当てる。コスト > `players.max_cost` の割り当ては欠測扱い。前後方向に追跡し、シード間で結果が食い違う区間は TODO ではなく QC に赤で出す。
+- 追跡(v1.1 で変更): シード時刻に各スロットを最近傍の検出に結び付け、外観テンプレート(胴体領域 = 肩・腰キーポイントで囲む領域の HSV ヒストグラム)を初期化する。各スロットは等速モデルの Kalman フィルタで状態(位置・速度)を持つ。加速度は白色雑音 σ = `players.accel_sigma`(m/s²)、初期速度の不確かさは `players.v0_sigma`(m/s)。観測の誤差共分散は 3.6 の精度マップ(sigma_px² · J Jᵀ)に下限 `players.meas_floor_m`² を足したもの。以降のフレームは、スロット × 検出のコスト = 予測とのマハラノビス距離(単位 σ) + `players.lambda_app` × 外観距離(Bhattacharyya)として `scipy.optimize.linear_sum_assignment` で割り当てる。コスト ≤ `players.max_cost` は通常の更新、`max_cost` < コスト ≤ `players.max_cost_loose` は ID を割り当てたうえで観測の誤差を (コスト / max_cost)² 倍して更新(外れ値の影響を抑えつつ、取りこぼさない)、それを超える割り当ては欠測扱い。前後方向に追跡し、シード間で結果が食い違う区間は TODO ではなく QC に赤で出す。
   - 理由: 床すれすれの撮影では足元点の奥行き方向の雑音が 1 m 級になり、ユークリッド距離の割り当てでは選手の取り違えと軌跡の暴れが起きた。誤差の大きい方向(奥行き)を誤差の大きさで割って比べる。
-- 平滑化(v1.1 で変更): 割り当てた観測列を Kalman フィルタ + RTS 平滑化(前後両方向の情報を使う)で平滑し、その位置を sidecar に出す(Savitzky–Golay は使わない)。平滑化前の生値は work に置く。
+- 平滑化(v1.1 で変更): 割り当てた観測列を Kalman フィルタ + RTS 平滑化(前後両方向の情報を使う)で平滑し、平滑後の軌跡から `players.robust_k` σ を超えて離れた観測の誤差を (r / robust_k)² 倍して平滑化し直す(`players.robust_iter` 回)。その結果を sidecar に出す(Savitzky–Golay は使わない)。平滑化前の生値は work に置く。
 - QC: `docs/qc/{video_id}_ids.png`(各ラリー開始時刻での 4 スロットの切り抜きをグリッド表示。名前を焼き込み)と `docs/qc/{video_id}_feet.png`(数フレームの足元点重ね描き)。
 - QC(ユーザー要望で追加): `docs/qc/{video_id}_topdown.mp4`。左に映像と足元点、右に俯瞰図(位置・3.6 の精度マップから求めた 1σ 誤差楕円・直近 2 秒の軌跡)。推論フレームごとに 1 コマ。前後のシードからの追跡が食い違う点は赤い輪で示す。
 
@@ -368,7 +368,8 @@ calib:   { min_pts: 6, max_cond: 1.0e+7, max_rms_px: 3.0, max_loo_rms_px: 6.0,
 players: { weights: "data/models/keypointrcnn_resnet50_fpn_coco.pth",
            target_hz: 15, amp: true, chunk_s: 60, max_gap_s: 0.5, det_thr: 0.7, kp_thr: 0.3,
            sole_ratio: 0.24, margin_side: 1.0, margin_back: 2.5,
-           lambda_app: 2.0, max_cost: 3.0, accel_sigma: 8.0, v0_sigma: 3.0, meas_floor_m: 0.1 }
+           lambda_app: 2.0, max_cost: 3.0, max_cost_loose: 6.0, accel_sigma: 8.0, v0_sigma: 3.0,
+           meas_floor_m: 0.1, robust_k: 3.0, robust_iter: 2 }
 shuttle: { weights: "data/models/TrackNet_best.pt",
            inpaint_weights: "data/models/InpaintNet_best.pt",
            conf_thr: 0.5, batch: 8 }

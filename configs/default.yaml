@@ -7,7 +7,8 @@ calib:   { min_pts: 6, max_cond: 1.0e+7, max_rms_px: 3.0, max_loo_rms_px: 6.0,
 players: { weights: "data/models/keypointrcnn_resnet50_fpn_coco.pth",
            target_hz: 15, amp: true, chunk_s: 60, max_gap_s: 0.5, det_thr: 0.7, kp_thr: 0.3,
            sole_ratio: 0.24, margin_side: 1.0, margin_back: 2.5,
-           lambda_app: 2.0, max_cost: 3.0, accel_sigma: 8.0, v0_sigma: 3.0, meas_floor_m: 0.1 }
+           lambda_app: 2.0, max_cost: 3.0, max_cost_loose: 6.0, accel_sigma: 8.0, v0_sigma: 3.0,
+           meas_floor_m: 0.1, robust_k: 3.0, robust_iter: 2 }
 shuttle: { weights: "data/models/TrackNet_best.pt",
            inpaint_weights: "data/models/InpaintNet_best.pt",
            conf_thr: 0.5, batch: 8 }
