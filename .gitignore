@@ -2,3 +2,8 @@ data/**
 !data/**/
 !data/raw/sources.csv
 !data/golden/*.csv
+# python / uv
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/

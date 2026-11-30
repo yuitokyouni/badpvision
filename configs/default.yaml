@@ -1,0 +1,20 @@
+# SPEC.md 6 章の初期値。閾値・窓幅はコードに直書きせず、ここに置く。
+# 各セクションが同名ステージの config_hash の対象になる(paths は除く)。
+paths:   { work: "data/work" }
+ingest:  { crf: 18, hdr_policy: error, tonemap_vf: "" }
+calib:   { min_pts: 6, max_cond: 1.0e+7, max_rms_px: 3.0, max_loo_rms_px: 6.0,
+           sigma_px: 4.0, max_err_m: 0.5 }
+players: { weights: "data/models/keypointrcnn_resnet50_fpn_coco.pth",
+           target_hz: 15, amp: true, chunk_s: 60, max_gap_s: 0.5, det_thr: 0.7, kp_thr: 0.3,
+           margin_side: 1.0, margin_back: 2.5,
+           lambda_app: 2.0, max_cost: 3.0, smooth_win: 9 }
+shuttle: { weights: "data/models/TrackNet_best.pt",
+           inpaint_weights: "data/models/InpaintNet_best.pt",
+           conf_thr: 0.5, batch: 8 }
+audio:   { band_hz: [1800, 9000], frame_ms: 5, mad_k: 4.0 }
+hits:    { smooth_win: 7, angle_deg: 55, min_gap_s: 0.25, audio_snap_ms: 80 }
+rallies: { min_track_s: 1.0, max_hit_gap_s: 2.0, min_hits: 2 }
+attribution: { hits_source: golden, reach_ratio: 0.6 }
+analysis: { max_err_m: 0.5, skip_first_shots: 2, form_tol: 1.5,
+            feed_m: 1.0, overlap_m: 1.2, gap_m: 3.0, caught_m: 3.0, deep_m: 4.0,
+            clip_pre_s: 2.0, clip_post_s: 2.0 }

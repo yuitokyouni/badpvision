@@ -1,0 +1,21 @@
+rallycv — 第三者コード・モデル重みの出典とライセンス
+
+本リポジトリには、現時点で第三者のソースコードやモデル重みを同梱していません。
+以下は実行時に利用する(または今後のマイルストーンで利用予定の)第三者成果物の記録です。
+
+1. Python 依存パッケージ(pyproject.toml。uv が PyPI から取得)
+   numpy (BSD-3-Clause), scipy (BSD-3-Clause), opencv-python-headless (Apache-2.0 / MIT),
+   torch (BSD-3-Clause), torchvision (BSD-3-Clause), pandas (BSD-3-Clause),
+   pyarrow (Apache-2.0), pytest (MIT), click (BSD-3-Clause), PyYAML (MIT)
+   GPL/AGPL の依存はありません(SPEC 4 章)。
+
+2. ffmpeg / ffprobe(システム依存。subprocess で呼び出すのみで、リンク・同梱はしない)
+   ingest は libx264 エンコーダと zscale フィルタ(tonemap 時)を使う。
+   libx264 を有効にした ffmpeg ビルドは GPL になるが、rallycv は別プロセスとして呼び出すだけで、
+   ffmpeg を配布しない。
+
+3. (M8 で記録予定)torchvision keypointrcnn_resnet50_fpn の COCO 学習済み重み
+   重みファイルはユーザーが data/models/ に配置する(自動ダウンロードしない)。
+
+4. (M2 で記録予定)TrackNetV3 のコードと学習済み重み
+   ライセンス確認後に third_party/ へ配置する。商用利用と両立しない場合は配置しない。

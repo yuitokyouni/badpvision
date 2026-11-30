@@ -1,0 +1,75 @@
+"""rallycv コマンドの entrypoint。"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+import click
+
+from . import __version__, cache
+
+log = logging.getLogger("rallycv")
+
+# 未実装ステージ -> 担当マイルストーン(SPEC 5 章)。実装したら該当コマンドを置き換える。
+_PENDING = {
+    "calib": "M7", "players": "M8", "shuttle": "M2", "hits": "M3", "rallies": "M3",
+    "attribute": "M9", "analyze": "M10", "export": "M6", "eval": "M4", "run": "M6",
+}
+
+
+def _setup_logging(verbose: int) -> None:
+    level = logging.DEBUG if verbose > 0 else logging.INFO
+    logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+                        datefmt="%H:%M:%S")
+
+
+@click.group(context_settings={"help_option_names": ["-h", "--help"]})
+@click.version_option(__version__)
+@click.option("--config", "config_path", type=click.Path(dir_okay=False, path_type=Path),
+              default=None, help="設定 YAML(既定: configs/default.yaml)")
+@click.option("-v", "--verbose", count=True, help="詳細ログ")
+@click.pass_context
+def main(ctx: click.Context, config_path: Path | None, verbose: int) -> None:
+    """バドミントン試合分析パイプライン(SPEC.md v1)。"""
+    _setup_logging(verbose)
+    try:
+        ctx.obj = cache.load_config(config_path)
+    except cache.ConfigError as e:
+        raise click.ClickException(str(e)) from e
+
+
+@main.command()
+@click.argument("videos", nargs=-1, required=True,
+                type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--force", is_flag=True, help="キャッシュを無視して再計算")
+@click.pass_obj
+def ingest(cfg: dict, videos: tuple[Path, ...], force: bool) -> None:
+    """L0 取込: ハッシュ → 回転・HDR 判定 → CFR 化 → メタ抽出 → work 配置。"""
+    from .ingest import IngestError, run
+
+    failed = 0
+    for v in videos:
+        try:
+            m = run(v, cfg, force=force)
+            click.echo(f"{m.video_id}\t{m.video_hash}\t{m.W}x{m.H}\t{m.fps}fps\t{m.F}f\t{m.dur:.2f}s")
+        except IngestError as e:
+            failed += 1
+            click.echo(f"[停止] {v}\n{e}", err=True)
+    if failed:
+        raise SystemExit(1)
+
+
+def _pending(name: str, milestone: str) -> None:
+    @main.command(name=name, help=f"未実装({milestone})。", context_settings={"ignore_unknown_options": True})
+    @click.argument("args", nargs=-1, type=click.UNPROCESSED)
+    def _cmd(args: tuple[str, ...]) -> None:
+        raise click.ClickException(f"`{name}` は {milestone} で実装予定です(SPEC 5 章)。")
+
+
+for _n, _m in _PENDING.items():
+    _pending(_n, _m)
+
+
+if __name__ == "__main__":
+    main()
