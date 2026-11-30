@@ -218,6 +218,7 @@ swaps:                       # QC で見つけた ID 入れ替わりの訂正。
 - 追跡: シード時刻に各スロットを最近傍の検出に結び付け、外観テンプレート(胴体領域 = 肩・腰キーポイントで囲む領域の HSV ヒストグラム)を初期化する。以降のフレームは、スロット × 検出のコスト = コート上の距離(等速予測との差, m) + `players.lambda_app` × 外観距離(Bhattacharyya)として `scipy.optimize.linear_sum_assignment` で割り当てる。コスト > `players.max_cost` の割り当ては欠測扱い。前後方向に追跡し、シード間で結果が食い違う区間は TODO ではなく QC に赤で出す。
 - 出力: `players_d`(平滑化前の生値を work に、`players.smooth_win` の Savitzky–Golay 平滑後を sidecar に)、`players_conf`、`players_err`(各フレームの位置における精度マップの値)。
 - QC: `docs/qc/{video_id}_ids.png`(各ラリー開始時刻での 4 スロットの切り抜きをグリッド表示。名前を焼き込み)と `docs/qc/{video_id}_feet.png`(数フレームの足元点重ね描き)。
+- QC(ユーザー要望で追加): `docs/qc/{video_id}_topdown.mp4`。左に映像と足元点、右に俯瞰図(位置・3.6 の精度マップから求めた 1σ 誤差楕円・直近 2 秒の軌跡)。推論フレームごとに 1 コマ。前後のシードからの追跡が食い違う点は赤い輪で示す。
 
 ### 3.8 打者帰属と配球近似(M9)
 

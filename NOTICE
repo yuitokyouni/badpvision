@@ -14,8 +14,13 @@ rallycv — 第三者コード・モデル重みの出典とライセンス
    libx264 を有効にした ffmpeg ビルドは GPL になるが、rallycv は別プロセスとして呼び出すだけで、
    ffmpeg を配布しない。
 
-3. (M8 で記録予定)torchvision keypointrcnn_resnet50_fpn の COCO 学習済み重み
-   重みファイルはユーザーが data/models/ に配置する(自動ダウンロードしない)。
+3. torchvision keypointrcnn_resnet50_fpn の COCO 学習済み重み(M8)
+   入手元: https://download.pytorch.org/models/keypointrcnn_resnet50_fpn_coco-fc266e95.pth
+   (sha256 の先頭 fc266e95。data/models/keypointrcnn_resnet50_fpn_coco.pth に配置。リポジトリには含めない)
+   コード: torchvision (BSD-3-Clause)。学習データ: COCO 2017(アノテーションは CC BY 4.0、
+   画像は Flickr 由来で画像ごとにライセンスが異なる)。重み自体のライセンスは torchvision に明記が無いため、
+   商用利用する場合は別途確認が必要。
+   rallycv はこのファイルを自動ダウンロードしない(パスが無ければエラーで停止する)。
 
 4. (M2 で記録予定)TrackNetV3 のコードと学習済み重み
    ライセンス確認後に third_party/ へ配置する。商用利用と両立しない場合は配置しない。

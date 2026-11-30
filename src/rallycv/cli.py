@@ -13,7 +13,7 @@ log = logging.getLogger("rallycv")
 
 # 未実装ステージ -> 担当マイルストーン(SPEC 5 章)。実装したら該当コマンドを置き換える。
 _PENDING = {
-    "players": "M8", "shuttle": "M2", "hits": "M3", "rallies": "M3",
+    "shuttle": "M2", "hits": "M3", "rallies": "M3",
     "attribute": "M9", "analyze": "M10", "export": "M6", "eval": "M4", "run": "M6",
 }
 
@@ -78,6 +78,26 @@ def calib(cfg: dict, video: Path, points: Path | None, force: bool) -> None:
     m = r.meta()
     click.echo(f"rms {m['rms_px']} px / loo {m['loo_rms_px']} px / err_m side0 {m['err_m_side0']} m, "
                f"side1 {m['err_m_side1']} m / low_precision {m['low_precision']}")
+
+
+@main.command()
+@click.argument("video", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--roster", "roster_path", type=click.Path(exists=True, dir_okay=False, path_type=Path),
+              default=None, help="roster.yaml(既定: data/raw/{video_id}.roster.yaml)")
+@click.option("--force", is_flag=True, help="キャッシュを無視して再計算(検出チャンクは再利用)")
+@click.pass_obj
+def players(cfg: dict, video: Path, roster_path: Path | None, force: bool) -> None:
+    """M8 選手の検出・追跡: players.npz と俯瞰アニメーション QC。"""
+    from .calib import CalibError
+    from .ingest import IngestError
+    from .players import PlayersError, run
+    from .roster import RosterError
+
+    try:
+        out = run(video, cfg, force=force, roster_path=roster_path)
+    except (CalibError, IngestError, PlayersError, RosterError) as e:
+        raise click.ClickException(str(e)) from e
+    click.echo(str(out))
 
 
 def _pending(name: str, milestone: str) -> None:

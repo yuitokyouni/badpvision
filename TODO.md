@@ -7,7 +7,7 @@
 | M0 | 完了 | `uv run pytest -q` 緑 / `uv run rallycv --help` が 11 サブコマンドを列挙 |
 | M1 | 完了(条件付き。Q2 参照) | 実動画(iPhone MOV, HLG)で、既定設定では HDR 停止メッセージが出ることを確認。`hdr_policy: tonemap` の設定で 2 回実行し、2 回目がキャッシュヒットでスキップされることを確認 |
 | M7 | 実装途中 | `calib.py`(H・LOO・条件数・精度マップ・誤差楕円・QC)と `rallycv calib` は実装済み・単体テスト済み。`tools/calib/calib_v1.html` は未作成。実動画は奥ハーフの点が取れないため、正式な calib は仕様どおり停止する(Q5) |
-| M8 | 停止 | 重みファイル待ち(Q4) |
+| M8 | 実装途中 | `roster.py`・`players.py`(検出チャンク・足元点・ゲート・追跡・補間・平滑・俯瞰アニメーション)と `rallycv players` は実装済み・単体テスト済み。`_ids.png` / `_feet.png` と sidecar への書き出しは未実装。正式な実行は calib(Q5)と roster.yaml 待ち |
 
 M1 の実測(video_hash `4eb8ef13a975`, ingest config_hash `c6a1fc26`):
 1 回目 5 分 49 秒(4 CPU、トーンマップ込み)→ 1920×1080, 30 fps CFR, 10164 フレーム, 338.80 秒(元 338.82 秒)、出力は H.264 yuv420p / bt709、音声は aac のみ。
@@ -20,7 +20,7 @@ M1 の実測(video_hash `4eb8ef13a975`, ingest config_hash `c6a1fc26`):
 
 ## 質問(ユーザーの判断が必要)
 
-### Q4. keypointrcnn の重みファイル(M8 と俯瞰アニメーションの前提)
+### Q4. keypointrcnn の重みファイル【解決: ユーザーの許可を得てエージェントが取得。sha256 先頭 fc266e95 を確認】
 
 `data/models/keypointrcnn_resnet50_fpn_coco.pth` が必要。エージェントが download.pytorch.org から取得しようとしたところ、実行環境の権限設定で拒否された(SPEC 4 章の自動ダウンロード禁止と同じ方向の判断なので、回避していない)。
 次のどちらかが必要: (a) ユーザーが `https://download.pytorch.org/models/keypointrcnn_resnet50_fpn_coco-fc266e95.pth` を取得して上記パスに置く、(b) エージェントが手動で取得することをユーザーが許可する。
@@ -53,7 +53,20 @@ SPEC 3.1 は「players_d の欠測は NaN」とするが、JSON には NaN が�
 
 SPEC 3.1 は `f32 F*4` と書いている。n_players=2 でもスロット 4 つ分(後半 2 つは未使用)とするのか、F*2 とするのか。現状の validate は文字どおり F*4 を要求する。シングルスは v1 の主対象ではないため優先度は低い。
 
+### Q6. players_err の欠測フレームの値
+
+SPEC 3.1 は NaN を players_d のみに許すが、選手が欠測したフレームの位置誤差は定義できない。案: players_conf=0 のフレームの players_err は 0 とし、利用側は conf=0 を欠測と読む(Q1 と合わせて決めたい)。現状の work 内の players.npz では NaN のまま保存している。
+
+### Q7. M8 の CPU 実行時間
+
+keypointrcnn は CPU(4 コア)で 1 フレーム約 2.2 秒。動画全体(339 秒)を target_hz 15 で回すと約 3 時間。Colab の GPU を使うか、target_hz を下げるかの判断が必要。
+
 ## 判断記録(SPEC の範囲内で決めたこと。異議があれば指摘してください)
+
+- keypointrcnn のキーポイントスコアはロジット値で出るため、シグモイドで 0–1 に変換してから `players.kp_thr`(0.3)と比べる。
+- 胴体の外観ヒストグラムは HSV の H 16 × S 8 ビン。肩・腰の 4 点がそろわない検出は bbox の上下 20–60% を胴体とみなす。
+- 追跡結果の統合: 各推論フレームで、時間的に近い方のシードからの追跡結果を採用する。前後両方の結果があり、割り当てた検出が異なるフレームを「食い違い」として QC に赤で出す。
+- 検出チャンクは roster に依存しないため、`players_det/{検出設定の hash}/` に置き、roster を直しても再推論しない。
 
 - 交点名の数値表記: 末尾の 0 を落とす(`x6.1_y13.4`)。SPEC の例 `x0_y0`(`x0.00` ではない)に合わせた。calib_v1.html も同じ表記を使う。
 - 交点数: SPEC 3.5 の縦線・横線の組では、センターライン(X=3.05)も 6 本の横線すべてと交わる(Y はすべて存在区間内)ため、格子 30 点 + ポスト 2 点 = 32 点。辞書に入らないのはネット上(y=6.70)の点のみ。
