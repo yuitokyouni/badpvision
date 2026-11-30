@@ -219,7 +219,10 @@ swaps:                       # QC で見つけた ID 入れ替わりの訂正。
   - { t: 312.4, slots: [0, 1] }
 ```
 
-- 追跡(v1.1 で変更): シード時刻に各スロットを最近傍の検出に結び付け、外観テンプレート(胴体領域 = 肩・腰キーポイントで囲む領域の HSV ヒストグラム)を初期化する。各スロットは等速モデルの Kalman フィルタで状態(位置・速度)を持つ。加速度は白色雑音 σ = `players.accel_sigma`(m/s²)、初期速度の不確かさは `players.v0_sigma`(m/s)。観測の誤差共分散は 3.6 の精度マップ(sigma_px² · J Jᵀ)に下限 `players.meas_floor_m`² を足したもの。以降のフレームは、スロット × 検出のコスト = 予測とのマハラノビス距離(単位 σ) + `players.lambda_app` × 外観距離(Bhattacharyya)として `scipy.optimize.linear_sum_assignment` で割り当てる。コスト ≤ `players.max_cost` は通常の更新、`max_cost` < コスト ≤ `players.max_cost_loose` は ID を割り当てたうえで観測の誤差を (コスト / max_cost)² 倍して更新(外れ値の影響を抑えつつ、取りこぼさない)、それを超える割り当ては欠測扱い。前後方向に追跡し、シード間で結果が食い違う区間は TODO ではなく QC に赤で出す。
+- 外観特徴(v1.1 で変更): シャツ領域(肩 5/6・腰 11/12 で囲む四角形)と短パン領域(腰から膝 13/14 へ `players.shorts_frac` まで)のそれぞれについて、縁を 2 px 削った領域の Lab 中央値(計 6 次元)。外観距離 = 各次元の差を `players.app_sigma`([L, a, b] の典型的なばらつき)で割った値の二乗平均平方根。どちらかの領域が作れない場合、外観距離は 1.0 とする。
+  - 理由: 実動画で、HSV ヒストグラム(胴体のみ)は同一人物と同ペアの相手の距離がほぼ同じ(奥ペア 0.51 / 0.56)で区別できなかった。奥ペアは短パンの明るさ(L 203 / 14)、手前ペアはシャツの b(125 / 112)で区別できる。
+- 追跡(v1.1 で変更): シード時刻に各スロットを最近傍の検出に結び付け、外観テンプレート(上の外観特徴。シード時刻から `players.tmpl_s` 秒以内にそのスロットへ割り当てた検出の特徴の中央値。割り当てが無ければシード時刻の検出の特徴)を初期化する。各スロットは等速モデルの Kalman フィルタで状態(位置・速度)を持つ。加速度は白色雑音 σ = `players.accel_sigma`(m/s²)、初期速度の不確かさは `players.v0_sigma`(m/s)。観測の誤差共分散は 3.6 の精度マップ(sigma_px² · J Jᵀ)に下限 `players.meas_floor_m`² を足したもの。以降のフレームは、スロット × 検出のコスト = 予測とのマハラノビス距離(単位 σ) + `players.lambda_app` × 外観距離として `scipy.optimize.linear_sum_assignment` で割り当てる。コスト ≤ `players.max_cost` は通常の更新、`max_cost` < コスト ≤ `players.max_cost_loose` は ID を割り当てたうえで観測の誤差を (コスト / max_cost)² 倍して更新(外れ値の影響を抑えつつ、取りこぼさない)、それを超える割り当ては欠測扱い。前後方向に追跡し、シード間で結果が食い違う区間は TODO ではなく QC に赤で出す。
+  - ネット制約: 選手はネットを越えないため、各スロットのサイドをシード時刻の位置で決め(次のシードまで固定。エンド交代は再シードで表す)、反対側に `players.net_margin_m` を超えて入った検出には割り当てない。奥側の誤差楕円は奥行き方向に長く、マハラノビス距離だけではネット越しの取り違えが起きたため。
   - 理由: 床すれすれの撮影では足元点の奥行き方向の雑音が 1 m 級になり、ユークリッド距離の割り当てでは選手の取り違えと軌跡の暴れが起きた。誤差の大きい方向(奥行き)を誤差の大きさで割って比べる。
 - 平滑化(v1.1 で変更): 割り当てた観測列を Kalman フィルタ + RTS 平滑化(前後両方向の情報を使う)で平滑し、平滑後の軌跡から `players.robust_k` σ を超えて離れた観測の誤差を (r / robust_k)² 倍して平滑化し直す(`players.robust_iter` 回)。その結果を sidecar に出す(Savitzky–Golay は使わない)。平滑化前の生値は work に置く。
 - QC: `docs/qc/{video_id}_ids.png`(各ラリー開始時刻での 4 スロットの切り抜きをグリッド表示。名前を焼き込み)と `docs/qc/{video_id}_feet.png`(数フレームの足元点重ね描き)。
@@ -368,8 +371,8 @@ calib:   { min_pts: 6, max_cond: 1.0e+7, max_rms_px: 3.0, max_loo_rms_px: 6.0,
 players: { weights: "data/models/keypointrcnn_resnet50_fpn_coco.pth",
            target_hz: 15, amp: true, chunk_s: 60, max_gap_s: 0.5, det_thr: 0.7, kp_thr: 0.3,
            sole_ratio: 0.24, margin_side: 1.0, margin_back: 2.5,
-           lambda_app: 2.0, max_cost: 3.0, max_cost_loose: 6.0, accel_sigma: 8.0, v0_sigma: 3.0,
-           meas_floor_m: 0.1, robust_k: 3.0, robust_iter: 2 }
+           lambda_app: 0.7, app_sigma: [20.0, 3.0, 3.0], shorts_frac: 0.6, tmpl_s: 2.0, max_cost: 3.0, max_cost_loose: 6.0, accel_sigma: 8.0, v0_sigma: 3.0,
+           meas_floor_m: 0.1, robust_k: 3.0, robust_iter: 2, net_margin_m: 1.5 }
 shuttle: { weights: "data/models/TrackNet_best.pt",
            inpaint_weights: "data/models/InpaintNet_best.pt",
            conf_thr: 0.5, batch: 8 }

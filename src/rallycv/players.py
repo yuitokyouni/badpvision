@@ -86,6 +86,40 @@ def torso_hist(img_bgr: np.ndarray, kps: np.ndarray, box: np.ndarray, kp_thr: fl
     return (hist / s if s > 0 else hist).astype(np.float32)
 
 
+def appearance_feat(img_bgr: np.ndarray, kps: np.ndarray, kp_thr: float, shorts_frac: float) -> np.ndarray:
+    """SPEC 3.7(v1.1): シャツ領域と短パン領域の Lab 中央値(6 次元)。作れない領域は NaN。"""
+    need = [5, 6, 11, 12, 13, 14]
+    out = np.full(6, np.nan, np.float32)
+    if not np.all(kps[need, 2] >= kp_thr):
+        return out
+    S5, S6, H11, H12, K13, K14 = (kps[i, :2] for i in need)
+    polys = [[S5, S6, H12, H11],
+             [H11, H12, H12 + shorts_frac * (K14 - H12), H11 + shorts_frac * (K13 - H11)]]
+    x0, y0 = np.floor(np.min([p for q in polys for p in q], 0)).astype(int) - 3
+    x1, y1 = np.ceil(np.max([p for q in polys for p in q], 0)).astype(int) + 3
+    h, w = img_bgr.shape[:2]
+    x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+    if x1 - x0 < 3 or y1 - y0 < 3:
+        return out
+    lab = cv2.cvtColor(img_bgr[y0:y1, x0:x1], cv2.COLOR_BGR2LAB)
+    for i, q in enumerate(polys):
+        m = np.zeros(lab.shape[:2], np.uint8)
+        cv2.fillConvexPoly(m, np.int32(np.round(np.array(q) - [x0, y0])), 255)
+        m = cv2.erode(m, np.ones((5, 5), np.uint8))
+        px = lab[m > 0]
+        if len(px) >= 20:
+            out[3 * i:3 * i + 3] = np.median(px, 0)
+    return out
+
+
+def app_dist(f: np.ndarray, t: np.ndarray, sigma: np.ndarray) -> float:
+    """外観距離: 各次元の差 / 典型的なばらつき の二乗平均平方根。どちらかが欠けていれば 1.0。"""
+    if not (np.all(np.isfinite(f)) and np.all(np.isfinite(t))):
+        return 1.0
+    z = (f - t) / np.tile(sigma, 2)
+    return float(np.sqrt(np.mean(z * z)))
+
+
 def sole_points(kps: np.ndarray, kp_thr: float, ratio: float) -> np.ndarray:
     """SPEC 3.7(v1.1): 左右の靴底点 (2, 2) px。作れない脚の行は NaN。
 
@@ -140,7 +174,7 @@ def detect(video: Path, fps: int, F: int, cp: dict[str, Any], out_dir: Path,
         want = [f for f in range(a, b) if f % step == 0]
         cap.set(cv2.CAP_PROP_POS_FRAMES, want[0] if want else a)
         cur = want[0] if want else a
-        rec = {k: [] for k in ("frame", "box", "score", "kps", "hist")}
+        rec = {k: [] for k in ("frame", "box", "score", "kps", "hist", "app")}
         for f in want:
             while cur < f:
                 cap.grab()
@@ -164,12 +198,14 @@ def detect(video: Path, fps: int, F: int, cp: dict[str, Any], out_dir: Path,
                 rec["score"].append(s)
                 rec["kps"].append(kp)
                 rec["hist"].append(torso_hist(img, kp, bx, float(cp["kp_thr"])))
+                rec["app"].append(appearance_feat(img, kp, float(cp["kp_thr"]), float(cp["shorts_frac"])))
         tmp = p.with_name(p.stem + ".tmp.npz")
         np.savez_compressed(
             tmp, frames=np.array(want, np.int64),
             frame=np.array(rec["frame"], np.int64), box=np.array(rec["box"], np.float32).reshape(-1, 4),
             score=np.array(rec["score"], np.float32), kps=np.array(rec["kps"], np.float32).reshape(-1, 17, 3),
-            hist=np.array(rec["hist"], np.float32).reshape(-1, int(np.prod(HIST_BINS))))
+            hist=np.array(rec["hist"], np.float32).reshape(-1, int(np.prod(HIST_BINS))),
+            app=np.array(rec["app"], np.float32).reshape(-1, 6))
         tmp.replace(p)
         log.info("players: chunk %d (%d frames, %d dets) -> %s", c, len(want), len(rec["frame"]), p.name)
     cap.release()
@@ -184,12 +220,41 @@ class Dets:
     score: np.ndarray
     kps: np.ndarray
     hist: np.ndarray
+    app: np.ndarray | None = None  # (N, 6) 外観特徴(Lab)。古いチャンクには無い
 
 
 def load_dets(paths: list[Path]) -> Dets:
     zs = [np.load(p) for p in paths]
     cat = lambda k: np.concatenate([z[k] for z in zs])  # noqa: E731
-    return Dets(cat("frames"), cat("frame"), cat("box"), cat("score"), cat("kps"), cat("hist"))
+    app = cat("app") if all("app" in z for z in zs) else None
+    return Dets(cat("frames"), cat("frame"), cat("box"), cat("score"), cat("kps"), cat("hist"), app)
+
+
+def add_appearance(video: Path, paths: list[Path], cp: dict[str, Any]) -> None:
+    """外観特徴(app)の無いチャンクに、動画から計算して追記する(推論はやり直さない)。"""
+    cap = cv2.VideoCapture(str(video))
+    for p in paths:
+        z = dict(np.load(p))
+        if "app" in z:
+            continue
+        app = np.full((len(z["frame"]), 6), np.nan, np.float32)
+        cur = -1
+        img = None
+        for i, f in enumerate(z["frame"]):
+            if f != cur:
+                if f != cur + 1:
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, int(f))
+                ok, img = cap.read()
+                cur = int(f)
+                if not ok:
+                    raise PlayersError(f"フレーム {f} を読めません: {video}")
+            app[i] = appearance_feat(img, z["kps"][i], float(cp["kp_thr"]), float(cp["shorts_frac"]))
+        z["app"] = app
+        tmp = p.with_name(p.stem + ".tmp.npz")
+        np.savez_compressed(tmp, **z)
+        tmp.replace(p)
+        log.info("players: appearance added -> %s", p.name)
+    cap.release()
 
 
 # ---------------------------------------------------------------- 追跡
@@ -319,7 +384,8 @@ def _maha(x, P, z, R) -> float:
 
 
 def _track_dir(frames: list[int], gd: dict[int, FrameDets], d: Dets, init: dict[int, int],
-               slots: list[int], cp: dict[str, Any], fps: int) -> dict[int, dict[int, int]]:
+               slots: list[int], cp: dict[str, Any], fps: int,
+               tmpl: dict[int, np.ndarray] | None = None) -> dict[int, dict[int, int]]:
     """frames の順に追跡する(frames[0] はシード時刻)。戻り値: frame -> {slot: det idx}。
 
     コスト = 予測とのマハラノビス距離(観測誤差と予測の不確かさの合計で割った距離、単位 σ)
@@ -329,12 +395,16 @@ def _track_dir(frames: list[int], gd: dict[int, FrameDets], d: Dets, init: dict[
     """
     lam, max_cost, loose = float(cp["lambda_app"]), float(cp["max_cost"]), float(cp["max_cost_loose"])
     acc, v0 = float(cp["accel_sigma"]), float(cp["v0_sigma"])
-    tmpl = {s: d.hist[init[s]] for s in init}
+    net_m = float(cp["net_margin_m"])
+    sig = np.asarray(cp["app_sigma"], float)
+    tmpl = tmpl if tmpl is not None else {s: d.app[init[s]] for s in init}
     fd0 = gd[frames[0]]
     st = {}
+    side = {}
     for s in init:
         q = list(fd0.idx).index(init[s])
         st[s] = _kf_init(fd0.xy[q], fd0.R[q], v0)
+        side[s] = cm.side_of(float(fd0.xy[q, 1]))  # シード時刻のサイド。選手はネットを越えない
     out = {frames[0]: dict(init)}
     for f_prev, f in zip(frames[:-1], frames[1:]):
         dt = abs(f - f_prev) / fps
@@ -350,7 +420,11 @@ def _track_dir(frames: list[int], gd: dict[int, FrameDets], d: Dets, init: dict[
             for i, s in enumerate(act):
                 x, P = st[s]
                 for j, k in enumerate(fd.idx):
-                    C[i, j] = _maha(x, P, fd.xy[j], fd.R[j]) + lam * bhattacharyya(tmpl[s], d.hist[k])
+                    y = float(fd.xy[j, 1])
+                    if (side[s] == 0 and y > cm.NET_Y + net_m) or (side[s] == 1 and y < cm.NET_Y - net_m):
+                        C[i, j] = 1e9  # ネットの反対側の検出には割り当てない
+                        continue
+                    C[i, j] = _maha(x, P, fd.xy[j], fd.R[j]) + lam * app_dist(d.app[k], tmpl[s], sig)
             r, c = linear_sum_assignment(C)
             for i, j in zip(r, c):
                 s = act[i]
@@ -433,6 +507,8 @@ class Track:
 
 
 def track(d: Dets, H: np.ndarray, roster: Roster, cp: dict[str, Any], fps: int, sigma_px: float = 4.0) -> Track:
+    if d.app is None:
+        raise PlayersError("検出に外観特徴(app)がありません。add_appearance() で追記してください")
     gd = gated(d, H, cp, sigma_px)
     frames = sorted(gd)
     if not frames:
@@ -452,8 +528,16 @@ def track(d: Dets, H: np.ndarray, roster: Roster, cp: dict[str, Any], fps: int, 
     for i, (f, init) in enumerate(seed_f):
         nxt = seed_f[i + 1][0] if i + 1 < len(seed_f) else frames[-1] + 1
         prv = seed_f[i - 1][0] if i > 0 else frames[0] - 1
-        fwd.append(_track_dir([g for g in frames if f <= g < nxt] if f < nxt else [f], gd, d, init, slots, cp, fps))
-        bwd.append(_track_dir([g for g in reversed(frames) if prv < g <= f], gd, d, init, slots, cp, fps))
+        # 外観テンプレート: シード時刻から tmpl_s 秒の割り当ての特徴の中央値(シード 1 検出より安定する)
+        win = [g for g in frames if f <= g <= f + float(cp["tmpl_s"]) * fps]
+        pre = _track_dir(win, gd, d, init, slots, cp, fps)
+        tmpl = {}
+        for s_ in init:
+            fs = np.array([d.app[a[s_]] for a in pre.values() if s_ in a])
+            ok = np.all(np.isfinite(fs), axis=1) if len(fs) else np.zeros(0, bool)
+            tmpl[s_] = np.median(fs[ok], 0) if ok.any() else d.app[init[s_]]
+        fwd.append(_track_dir([g for g in frames if f <= g < nxt] if f < nxt else [f], gd, d, init, slots, cp, fps, tmpl))
+        bwd.append(_track_dir([g for g in reversed(frames) if prv < g <= f], gd, d, init, slots, cp, fps, tmpl))
     T = len(frames)
     det = np.full((T, n), -1, np.int64)
     dis = np.zeros((T, n), bool)
@@ -693,7 +777,9 @@ def run(video: str | Path, cfg: dict[str, Any], force: bool = False,
     det_dir = cache.work_root(cfg) / vh / "players_det" / cache.config_hash(
         {k: cp[k] for k in ("weights", "target_hz", "chunk_s", "det_thr", "kp_thr")})
     det_dir.mkdir(parents=True, exist_ok=True)
-    d = load_dets(detect(vpath, meta.fps, meta.F, cp, det_dir))
+    paths = detect(vpath, meta.fps, meta.F, cp, det_dir)
+    add_appearance(vpath, paths, cp)
+    d = load_dets(paths)
     tr = track(d, cres.H, ros, cp, meta.fps, cres.sigma_px)
     raw, sm, conf = expand(tr, meta.F, meta.fps, cp)
     err = errors_for(cres.H, sm, cres.sigma_px)
@@ -706,3 +792,44 @@ def run(video: str | Path, cfg: dict[str, Any], force: bool = False,
     log.info("players: %d 推論フレーム、欠測率 %.1f%%、食い違い %d", len(tr.frames),
              100 * float((tr.det < 0).mean()), int(tr.disagree.sum()))
     return out
+
+
+def render_ids(video: Path, out_png: Path, tr: Track, d: Dets, labels: dict[int, str], times_s: list[float],
+               fps: int, crop_h: int = 160) -> Path:
+    """SPEC 3.7 QC `_ids.png`: 指定時刻ごとに各スロットへ割り当てた検出の切り抜きを並べる(名前を焼き込み)。
+
+    ラリー開始時刻が無い間は、呼び出し側が一定間隔の時刻を渡す。食い違い区間は赤枠。
+    """
+    cap = cv2.VideoCapture(str(video))
+    rows = []
+    slots = list(labels)
+    for ts in times_s:
+        t = int(np.argmin(np.abs(tr.frames - ts * fps)))
+        f = int(tr.frames[t])
+        cap.set(cv2.CAP_PROP_POS_FRAMES, f)
+        ok, img = cap.read()
+        if not ok:
+            continue
+        cells = []
+        head = np.full((crop_h, 90, 3), 30, np.uint8)
+        _txt(head, f"{f / fps:6.1f}s", (4, crop_h // 2), 0.5)
+        cells.append(head)
+        for j, slot in enumerate(slots):
+            cell = np.full((crop_h, 110, 3), 50, np.uint8)
+            k = tr.det[t, j]
+            if k >= 0:
+                x0, y0, x1, y1 = [int(round(v)) for v in d.box[k]]
+                c = img[max(0, y0):max(y0 + 1, y1), max(0, x0):max(x0 + 1, x1)]
+                if c.size:
+                    sc = min(crop_h / c.shape[0], 110 / c.shape[1])
+                    c = cv2.resize(c, (max(1, int(c.shape[1] * sc)), max(1, int(c.shape[0] * sc))))
+                    cell[:c.shape[0], :c.shape[1]] = c
+            col = (0, 0, 255) if tr.disagree[t, j] else SLOT_COLORS.get(slot, (255, 255, 255))
+            cv2.rectangle(cell, (0, 0), (cell.shape[1] - 1, crop_h - 1), col, 2)
+            _txt(cell, labels[slot][:12], (3, crop_h - 6), 0.4, col)
+            cells.append(cell)
+        rows.append(np.concatenate(cells, 1))
+    cap.release()
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(out_png), np.concatenate(rows, 0))
+    return out_png

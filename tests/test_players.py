@@ -16,7 +16,7 @@ def _hist(i):
 
 def _dets(paths_xy, frames, swap_order=False):
     """paths_xy: (n, T, 2) コート座標の真の軌跡 → bbox・足首付きの合成検出。"""
-    rec = {k: [] for k in ("frame", "box", "score", "kps", "hist")}
+    rec = {k: [] for k in ("frame", "box", "score", "kps", "hist", "app")}
     n = len(paths_xy)
     for t, f in enumerate(frames):
         order = range(n)[::-1] if swap_order else range(n)
@@ -33,8 +33,10 @@ def _dets(paths_xy, frames, swap_order=False):
             rec["score"].append(0.95)
             rec["kps"].append(kps)
             rec["hist"].append(_hist(j))
+            rec["app"].append(np.array([20 + 40 * j, 128, 128, 200 - 40 * j, 128, 128], np.float32))
     return players.Dets(np.array(frames), np.array(rec["frame"]), np.array(rec["box"], np.float32),
-                        np.array(rec["score"], np.float32), np.array(rec["kps"]), np.array(rec["hist"]))
+                        np.array(rec["score"], np.float32), np.array(rec["kps"]), np.array(rec["hist"]),
+                        np.array(rec["app"]))
 
 
 def _roster(seed_px, t=0.0):
@@ -102,6 +104,16 @@ def test_rts_reduces_noise_and_keeps_truth():
     assert e_sm < 0.5 * e_raw
     assert np.all(np.isfinite(pos))
     assert np.sqrt(cov[:, 1, 1]).max() < 0.8                        # 平滑後の不確かさは観測より小さい
+
+
+def test_app_dist():
+    sig = np.array([20.0, 3.0, 3.0])
+    a = np.array([200, 128, 136, 24, 136, 118], np.float32)
+    assert players.app_dist(a, a, sig) == 0.0
+    b = a.copy()
+    b[0] = 14                                            # 短パンの明るさだけ大きく違う
+    assert players.app_dist(a, b, sig) > 3.5
+    assert players.app_dist(a, np.full(6, np.nan), sig) == 1.0
 
 
 def test_gate_excludes_outside_court():
