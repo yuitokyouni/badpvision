@@ -2,7 +2,8 @@
 
 1. detect: keypointrcnn で約 target_hz Hz ごとに推論し、chunk_s 秒ごとのチャンクファイルに保存する(中断再開可)。
 2. track:  足元点 → コート座標 → コート内ゲート → シードから前後方向に Hungarian 割り当て。
-3. expand: 推論フレームの結果を全フレームへ線形補間(max_gap_s 以内)し、Savitzky–Golay で平滑化する。
+3. smooth: 割り当てた観測を Kalman フィルタ + RTS 平滑化(観測ごとの誤差共分散で重み付け)し、
+   expand で全フレームへ線形補間する(欠測 > max_gap_s は NaN)。
 """
 
 from __future__ import annotations
@@ -16,7 +17,6 @@ from typing import Any
 import cv2
 import numpy as np
 from scipy.optimize import linear_sum_assignment
-from scipy.signal import savgol_filter
 
 from . import calib, courtmodel as cm
 from .roster import Roster
@@ -206,13 +206,15 @@ class FrameDets:
     idx: np.ndarray      # Dets 内のインデックス
     foot_px: np.ndarray  # (m, 2, 2) 左右の靴底点(画素)。作れない脚は NaN
     feet: np.ndarray     # (m, 2, 2) 左右の靴底点(コート座標 m)
-    xy: np.ndarray       # (m, 2) 選手の位置 = 靴底点のコート座標の平均
+    xy: np.ndarray       # (m, 2) 選手の位置 = 下側の靴底点のコート座標
+    R: np.ndarray        # (m, 2, 2) 位置の観測誤差の共分散(精度マップ + 下限)
 
 
 def feet_of(d: Dets, H: np.ndarray, cp: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """全検出の (靴底画素 (N,2,2), 靴底コート (N,2,2), 位置 (N,2))。
 
     靴底点が 1 点も作れない検出は bbox 下辺中点を両足の代わりに使う(SPEC 3.7)。
+    位置は下側の靴底点(床に接している側)。
     """
     kp_thr, ratio = float(cp["kp_thr"]), float(cp["sole_ratio"])
     N = len(d.score)
@@ -229,21 +231,32 @@ def feet_of(d: Dets, H: np.ndarray, cp: dict[str, Any]) -> tuple[np.ndarray, np.
         f2 = feet.reshape(-1, 2)
         f2[ok] = calib.unproject(H, flat[ok])
         feet = f2.reshape(N, 2, 2)
-    with np.errstate(invalid="ignore"):
-        xy = np.nanmean(feet, axis=1) if N else np.zeros((0, 2))
+    # 位置 = 画像で下側(v が大きい)の靴底点。浮いている足は床面の仮定から外れ、奥へ大きくずれるため使わない
+    xy = np.full((N, 2), np.nan)
+    for i in range(N):
+        v = px[i, :, 1]
+        if np.isfinite(v).any():
+            xy[i] = feet[i, int(np.nanargmax(v))]
     return px, feet, xy
 
 
-def gated(d: Dets, H: np.ndarray, cp: dict[str, Any]) -> dict[int, FrameDets]:
+def meas_cov(H: np.ndarray, xy: np.ndarray, sigma_px: float, floor_m: float) -> np.ndarray:
+    R = calib.error_cov(H, np.nan_to_num(xy), sigma_px)
+    R[~np.all(np.isfinite(R), axis=(1, 2))] = np.eye(2) * 1e6
+    return R + np.eye(2) * floor_m**2
+
+
+def gated(d: Dets, H: np.ndarray, cp: dict[str, Any], sigma_px: float = 4.0) -> dict[int, FrameDets]:
     """推論フレームごとに、スコアとコート内ゲートを通った検出を返す。"""
     px, feet, xy = feet_of(d, H, cp)
+    R = meas_cov(H, xy, sigma_px, float(cp["meas_floor_m"])) if len(xy) else np.zeros((0, 2, 2))
     # カメラの後方(地平線より上)に写る点は射影が反転するため除外する
     w = (np.c_[np.nan_to_num(xy), np.ones(len(xy))] @ H.T)[:, 2] if len(xy) else np.zeros(0)
     ok = (d.score >= float(cp["det_thr"])) & np.isfinite(xy[:, 0]) & in_gate(np.nan_to_num(xy, nan=-1e9), cp) & (w > 0)
     out = {}
     for f in d.frames:
         sel = np.flatnonzero((d.frame == f) & ok)
-        out[int(f)] = FrameDets(sel, px[sel], feet[sel], xy[sel])
+        out[int(f)] = FrameDets(sel, px[sel], feet[sel], xy[sel], R[sel])
     return out
 
 
@@ -268,42 +281,122 @@ def _seed_assign(fd: FrameDets, d: Dets, seed_pts: dict[int, tuple[float, float]
     return {slots[i]: int(fd.idx[j]) for i, j in zip(r, c)}
 
 
+def _kf_FQ(dt: float, accel_sigma: float) -> tuple[np.ndarray, np.ndarray]:
+    """等速モデル(状態 x, y, vx, vy)。加速度を白色雑音 σ = accel_sigma (m/s²) とする。"""
+    F = np.eye(4)
+    F[0, 2] = F[1, 3] = dt
+    q = accel_sigma**2
+    Q = np.zeros((4, 4))
+    for i in range(2):
+        Q[i, i] = q * dt**4 / 4
+        Q[i, i + 2] = Q[i + 2, i] = q * dt**3 / 2
+        Q[i + 2, i + 2] = q * dt**2
+    return F, Q
+
+
+_HM = np.hstack([np.eye(2), np.zeros((2, 2))])
+
+
+def _kf_init(z: np.ndarray, R: np.ndarray, v0_sigma: float) -> tuple[np.ndarray, np.ndarray]:
+    P = np.zeros((4, 4))
+    P[:2, :2] = R
+    P[2:, 2:] = np.eye(2) * v0_sigma**2
+    return np.r_[z, 0.0, 0.0], P
+
+
+def _kf_update(x, P, z, R):
+    S = _HM @ P @ _HM.T + R
+    K = P @ _HM.T @ np.linalg.inv(S)
+    x = x + K @ (z - _HM @ x)
+    P = (np.eye(4) - K @ _HM) @ P
+    return x, 0.5 * (P + P.T)
+
+
+def _maha(x, P, z, R) -> float:
+    S = _HM @ P @ _HM.T + R
+    nu = z - _HM @ x
+    return float(np.sqrt(max(nu @ np.linalg.solve(S, nu), 0.0)))
+
+
 def _track_dir(frames: list[int], gd: dict[int, FrameDets], d: Dets, init: dict[int, int],
-               slots: list[int], cp: dict[str, Any]) -> dict[int, dict[int, int]]:
-    """frames の順に追跡する(frames[0] はシード時刻)。戻り値: frame -> {slot: det idx}。"""
+               slots: list[int], cp: dict[str, Any], fps: int) -> dict[int, dict[int, int]]:
+    """frames の順に追跡する(frames[0] はシード時刻)。戻り値: frame -> {slot: det idx}。
+
+    コスト = 予測とのマハラノビス距離(観測誤差と予測の不確かさの合計で割った距離、単位 σ)
+             + lambda_app × 外観距離。max_cost を超える割り当ては欠測扱い。
+    見失っている間は予測の不確かさが増え、再捕捉しやすくなる。
+    """
     lam, max_cost = float(cp["lambda_app"]), float(cp["max_cost"])
+    acc, v0 = float(cp["accel_sigma"]), float(cp["v0_sigma"])
     tmpl = {s: d.hist[init[s]] for s in init}
-    pos0 = {s: gd[frames[0]].xy[list(gd[frames[0]].idx).index(init[s])] for s in init}
-    last = {s: (0, pos0[s]) for s in init}        # (ステップ番号, 位置)
-    vel = {s: np.zeros(2) for s in init}
+    fd0 = gd[frames[0]]
+    st = {}
+    for s in init:
+        q = list(fd0.idx).index(init[s])
+        st[s] = _kf_init(fd0.xy[q], fd0.R[q], v0)
     out = {frames[0]: dict(init)}
-    for n, f in enumerate(frames[1:], start=1):
+    for f_prev, f in zip(frames[:-1], frames[1:]):
+        dt = abs(f - f_prev) / fps
+        F, Q = _kf_FQ(dt, acc)
+        for s in st:
+            x, P = st[s]
+            st[s] = (F @ x, F @ P @ F.T + Q)
         fd = gd[f]
-        act = [s for s in slots if s in last]
+        act = [s for s in slots if s in st]
         res: dict[int, int] = {}
         if act and len(fd.idx):
             C = np.zeros((len(act), len(fd.idx)))
             for i, s in enumerate(act):
-                k0, p0 = last[s]
-                pred = p0 + vel[s] * (n - k0)
-                dist = np.hypot(*(fd.xy - pred).T)
-                app = np.array([bhattacharyya(tmpl[s], d.hist[k]) for k in fd.idx])
-                C[i] = dist + lam * app
+                x, P = st[s]
+                for j, k in enumerate(fd.idx):
+                    C[i, j] = _maha(x, P, fd.xy[j], fd.R[j]) + lam * bhattacharyya(tmpl[s], d.hist[k])
             r, c = linear_sum_assignment(C)
             for i, j in zip(r, c):
                 if C[i, j] <= max_cost:
                     s = act[i]
-                    k0, p0 = last[s]
-                    p = fd.xy[j]
-                    vel[s] = (p - p0) / (n - k0)
-                    last[s] = (n, p)
+                    st[s] = _kf_update(*st[s], fd.xy[j], fd.R[j])
                     res[s] = int(fd.idx[j])
-        # 見失ったスロットは等速外挿を止める(外挿を続けると予測が離れ続けて二度と割り当たらない)
-        for s in act:
-            if s not in res:
-                vel[s] = np.zeros(2)
         out[f] = res
     return out
+
+
+def rts_smooth(frames: np.ndarray, z: np.ndarray, R: np.ndarray, cp: dict[str, Any], fps: int
+               ) -> tuple[np.ndarray, np.ndarray]:
+    """観測列(欠測 NaN)を Kalman フィルタ + RTS 平滑化する。戻り値: 位置 (T,2), 共分散 (T,2,2)。
+
+    最初と最後の観測の外側は NaN。
+    """
+    T = len(frames)
+    pos = np.full((T, 2), np.nan)
+    cov = np.full((T, 2, 2), np.nan)
+    obs = np.flatnonzero(np.isfinite(z[:, 0]))
+    if len(obs) == 0:
+        return pos, cov
+    a, b = obs[0], obs[-1]
+    acc, v0 = float(cp["accel_sigma"]), float(cp["v0_sigma"])
+    xs, Ps, xp, Pp, Fs = [], [], [], [], []
+    x, P = _kf_init(z[a], R[a], v0)
+    for t in range(a, b + 1):
+        if t > a:
+            F, Q = _kf_FQ((frames[t] - frames[t - 1]) / fps, acc)
+            x, P = F @ x, F @ P @ F.T + Q
+            Fs.append(F)
+            xp.append(x)
+            Pp.append(P)
+            if np.isfinite(z[t, 0]):
+                x, P = _kf_update(x, P, z[t], R[t])
+        xs.append(x)
+        Ps.append(P)
+    n = len(xs)
+    xsm, Psm = xs[:], Ps[:]
+    for i in range(n - 2, -1, -1):
+        G = Ps[i] @ Fs[i].T @ np.linalg.inv(Pp[i])
+        xsm[i] = xs[i] + G @ (xsm[i + 1] - xp[i])
+        Psm[i] = Ps[i] + G @ (Psm[i + 1] - Pp[i]) @ G.T
+    for i in range(n):
+        pos[a + i] = xsm[i][:2]
+        cov[a + i] = Psm[i][:2, :2]
+    return pos, cov
 
 
 @dataclass
@@ -315,10 +408,12 @@ class Track:
     feet: np.ndarray     # (T, n, 2, 2) 左右の靴底点(コート座標)、欠測 NaN
     conf: np.ndarray     # (T, n)
     disagree: np.ndarray  # (T, n) 前後のシードからの追跡結果が食い違う
+    sm: np.ndarray | None = None      # (T, n, 2) RTS 平滑化した位置
+    sm_cov: np.ndarray | None = None  # (T, n, 2, 2) その共分散
 
 
-def track(d: Dets, H: np.ndarray, roster: Roster, cp: dict[str, Any], fps: int) -> Track:
-    gd = gated(d, H, cp)
+def track(d: Dets, H: np.ndarray, roster: Roster, cp: dict[str, Any], fps: int, sigma_px: float = 4.0) -> Track:
+    gd = gated(d, H, cp, sigma_px)
     frames = sorted(gd)
     if not frames:
         raise PlayersError("推論フレームがありません")
@@ -337,8 +432,8 @@ def track(d: Dets, H: np.ndarray, roster: Roster, cp: dict[str, Any], fps: int) 
     for i, (f, init) in enumerate(seed_f):
         nxt = seed_f[i + 1][0] if i + 1 < len(seed_f) else frames[-1] + 1
         prv = seed_f[i - 1][0] if i > 0 else frames[0] - 1
-        fwd.append(_track_dir([g for g in frames if f <= g < nxt] if f < nxt else [f], gd, d, init, slots, cp))
-        bwd.append(_track_dir([g for g in reversed(frames) if prv < g <= f], gd, d, init, slots, cp))
+        fwd.append(_track_dir([g for g in frames if f <= g < nxt] if f < nxt else [f], gd, d, init, slots, cp, fps))
+        bwd.append(_track_dir([g for g in reversed(frames) if prv < g <= f], gd, d, init, slots, cp, fps))
     T = len(frames)
     det = np.full((T, n), -1, np.int64)
     dis = np.zeros((T, n), bool)
@@ -366,6 +461,7 @@ def track(d: Dets, H: np.ndarray, roster: Roster, cp: dict[str, Any], fps: int) 
     xy = np.full((T, n, 2), np.nan)
     px = np.full((T, n, 2, 2), np.nan)
     feet = np.full((T, n, 2, 2), np.nan)
+    Rs = np.full((T, n, 2, 2), np.nan)
     conf = np.zeros((T, n))
     for t, f in enumerate(frames):
         fd = gd[f]
@@ -377,8 +473,13 @@ def track(d: Dets, H: np.ndarray, roster: Roster, cp: dict[str, Any], fps: int) 
                 xy[t, j] = fd.xy[q]
                 px[t, j] = fd.foot_px[q]
                 feet[t, j] = fd.feet[q]
+                Rs[t, j] = fd.R[q]
                 conf[t, j] = d.score[k]
-    return Track(fr, det, xy, px, feet, conf, dis)
+    sm = np.full((T, n, 2), np.nan)
+    smc = np.full((T, n, 2, 2), np.nan)
+    for j in range(n):
+        sm[:, j], smc[:, j] = rts_smooth(fr, xy[:, j], Rs[:, j], cp, fps)
+    return Track(fr, det, xy, px, feet, conf, dis, sm, smc)
 
 
 def expand(tr: Track, F: int, fps: int, cp: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -408,16 +509,15 @@ def expand(tr: Track, F: int, fps: int, cp: dict[str, Any]) -> tuple[np.ndarray,
         raw[bad, j] = np.nan
         near = np.clip(np.searchsorted(fo, allf), 0, len(fo) - 1)
         conf[:, j] = np.where(np.isfinite(raw[:, j, 0]), tr.conf[ok, j][near], 0.0)
-    sm = raw.copy()
-    win = int(cp["smooth_win"])
-    if win % 2 == 0:
-        win += 1
-    for j in range(n):
-        fin = np.isfinite(raw[:, j, 0])
-        edges = np.flatnonzero(np.diff(np.r_[0, fin.astype(int), 0]))
-        for a, b in zip(edges[::2], edges[1::2]):
-            if b - a >= win:
-                sm[a:b, j] = savgol_filter(raw[a:b, j], win, 2, axis=0)
+    # 平滑化した位置(RTS)を全フレームへ線形補間する。欠測区間(raw が NaN)は NaN のまま
+    sm = np.full_like(raw, np.nan)
+    if tr.sm is not None:
+        for j in range(n):
+            ok = np.isfinite(tr.sm[:, j, 0])
+            if ok.any():
+                for c in range(2):
+                    sm[:, j, c] = np.interp(allf, tr.frames[ok], tr.sm[ok, j, c], left=np.nan, right=np.nan)
+        sm[~np.isfinite(raw[..., 0])] = np.nan
     return raw, sm, conf
 
 
@@ -488,7 +588,8 @@ def render_topdown(video: Path, out_mp4: Path, tr: Track, sm: np.ndarray, H: np.
             t = np.searchsorted(tr.frames, f)
             t = min(t, len(tr.frames) - 1)
             if np.isfinite(q[0]):
-                cov = calib.error_cov(H, [q], sigma_px)[0]
+                cov = (tr.sm_cov[t, j] if tr.sm_cov is not None and np.all(np.isfinite(tr.sm_cov[t, j]))
+                       else calib.error_cov(H, [q], sigma_px)[0])
                 if np.all(np.isfinite(cov)):
                     # 1σ 楕円の輪郭点をコート座標で作って写す
                     w_, V = np.linalg.eigh(cov)
@@ -517,7 +618,7 @@ def render_topdown(video: Path, out_mp4: Path, tr: Track, sm: np.ndarray, H: np.
                     m = np.mean(pts, 0)
                     _txt(v, lab, (int(m[0] * sc) + 8, int(m[1] * sc) - 8), 0.45, col)
         _txt(v, f"t={f / fps:7.2f}s  f={f}", (10, vh - 12), 0.55)
-        _txt(pan, "ellipse = 1 sigma position error", (10, ph - 10), 0.4, (220, 220, 220))
+        _txt(pan, "ellipse = 1 sigma (after smoothing)", (10, ph - 10), 0.4, (220, 220, 220))
         canvas = np.zeros((max(vh, ph), vw + pw, 3), np.uint8)
         canvas[:vh, :vw] = v
         canvas[:ph, vw:] = pan
@@ -573,7 +674,7 @@ def run(video: str | Path, cfg: dict[str, Any], force: bool = False,
         {k: cp[k] for k in ("weights", "target_hz", "chunk_s", "det_thr", "kp_thr")})
     det_dir.mkdir(parents=True, exist_ok=True)
     d = load_dets(detect(vpath, meta.fps, meta.F, cp, det_dir))
-    tr = track(d, cres.H, ros, cp, meta.fps)
+    tr = track(d, cres.H, ros, cp, meta.fps, cres.sigma_px)
     raw, sm, conf = expand(tr, meta.F, meta.fps, cp)
     err = errors_for(cres.H, sm, cres.sigma_px)
     np.savez_compressed(out, frames=tr.frames, det=tr.det, xy=tr.xy, px=tr.px, conf_t=tr.conf,

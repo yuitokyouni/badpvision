@@ -24,10 +24,10 @@ def _dets(paths_xy, frames, swap_order=False):
             u, v = calib.project(H, paths_xy[j][t:t + 1])[0]
             kps = np.zeros((17, 3), np.float32)
             r = CP["sole_ratio"]
-            kps[15] = (u - 5, v - r * 100, 0.9)   # 足首 → 靴底は ratio × すね長(100 px)下
-            kps[16] = (u + 5, v - r * 100, 0.9)
-            kps[13] = (u - 5, v - r * 100 - 100, 0.9)
-            kps[14] = (u + 5, v - r * 100 - 100, 0.9)
+            kps[15] = (u, v - r * 100, 0.9)       # 左足: 床に接している(靴底 = 真の位置)
+            kps[13] = (u, v - r * 100 - 100, 0.9)  # すね長 100 px
+            kps[16] = (u + 8, v - r * 100 - 30, 0.9)  # 右足: 30 px 浮いている(使われないこと)
+            kps[14] = (u + 8, v - r * 100 - 130, 0.9)
             rec["frame"].append(f)
             rec["box"].append([u - 20, v - 100, u + 20, v + 2])
             rec["score"].append(0.95)
@@ -70,19 +70,38 @@ def test_sole_points_rules():
     assert np.allclose(players.sole_points(k, 0.3, r)[1], [30, 110])
 
 
-def test_position_is_mean_of_two_soles_in_court():
+def test_position_is_lower_sole():
+    """位置は画像で下側の靴底点(浮いている足は奥へずれるため使わない)。"""
     k = np.zeros((1, 17, 3), np.float32)
     r = CP["sole_ratio"]
-    soles_xy = np.array([[2.0, 3.0], [2.6, 3.4]])
-    soles_px = calib.project(H, soles_xy)
-    for i, (a, kn) in enumerate(((15, 13), (16, 14))):
-        k[0, a] = (*(soles_px[i] - [0, r * 80]), 0.9)
-        k[0, kn] = (*(soles_px[i] - [0, r * 80 + 80]), 0.9)
+    ground = np.array([2.0, 3.0])
+    g_px = calib.project(H, [ground])[0]
+    lifted_px = g_px + [12.0, -25.0]                     # 浮いた足は画像で上に写る
+    for (a, kn), sp in zip(((15, 13), (16, 14)), (g_px, lifted_px)):
+        k[0, a] = (*(sp - [0, r * 80]), 0.9)
+        k[0, kn] = (*(sp - [0, r * 80 + 80]), 0.9)
     d = players.Dets(np.array([0]), np.array([0]), np.array([[0, 0, 1, 1]], np.float32),
                      np.array([0.99], np.float32), k, np.zeros((1, 128), np.float32))
     px, feet, xy = players.feet_of(d, H, CP)
-    assert np.allclose(feet[0], soles_xy, atol=1e-4)
-    assert np.allclose(xy[0], soles_xy.mean(0), atol=1e-4)
+    assert np.allclose(feet[0, 0], ground, atol=1e-4)
+    assert feet[0, 1, 1] > ground[1] + 0.3              # 浮いた足は奥(y が大きい側)へずれる
+    assert np.allclose(xy[0], ground, atol=1e-4)
+
+
+def test_rts_reduces_noise_and_keeps_truth():
+    rng = np.random.default_rng(0)
+    fr = np.arange(0, 300, 3)
+    t = fr / 30
+    truth = np.c_[3.0 + 1.5 * np.sin(t), 9.0 + 2.0 * np.cos(0.7 * t)]
+    R = np.tile(np.diag([0.05**2, 0.8**2]), (len(fr), 1, 1))       # 奥行き方向だけ雑音が大きい
+    z = truth + rng.normal(0, 1, truth.shape) * [0.05, 0.8]
+    z[40:43] = np.nan                                               # 短い欠測
+    pos, cov = players.rts_smooth(fr, z, R, CP, 30)
+    e_raw = np.nanmean(np.abs(z - truth)[:, 1])
+    e_sm = np.mean(np.abs(pos - truth)[:, 1])
+    assert e_sm < 0.5 * e_raw
+    assert np.all(np.isfinite(pos))
+    assert np.sqrt(cov[:, 1, 1]).max() < 0.8                        # 平滑後の不確かさは観測より小さい
 
 
 def test_gate_excludes_outside_court():

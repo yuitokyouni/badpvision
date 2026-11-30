@@ -197,10 +197,11 @@ calib_v1.html の仕様:
 - 検出と姿勢: torchvision `keypointrcnn_resnet50_fpn`(既存依存の範囲内)。重みは `players.weights` のローカルパスから `load_state_dict` で読む(自動ダウンロード禁止)。出典とライセンスは NOTICE に記録する。
 - 推論間引き: 約 `players.target_hz` Hz になるフレーム間隔で推論する(間隔 = round(fps / target_hz))。欠測 ≤ `players.max_gap_s` は線形補間、それ以上は NaN。`players.amp: true` のとき CUDA 上で autocast(fp16)を使う。
 - 中断再開: `players.chunk_s` 秒ごとに部分結果を work 内のチャンクファイルとして書き、再実行時は完了済みチャンクを飛ばす(Colab などのセッション切断に備える)。shuttle ステージも同じ方式とする。
-- 足元点(v1.1 で変更。ユーザー判断): 1 人につき左右 2 点の靴底点を観測する。各脚について、足首キーポイント(15, 16)を画像の下方向へ `players.sole_ratio` × すね長(同じ脚の膝 13/14 と足首の画素距離)だけ下げた点を靴底点とする。膝が無い脚は反対の脚のすね長を使う。足首と膝の判定はスコア ≥ `players.kp_thr`。2 点をそれぞれコート座標に写し、その平均を選手の位置とする。靴底点が 1 点も作れない検出は bbox 下辺中点を使う。
+- 足元点(v1.1 で変更。ユーザー判断): 1 人につき左右 2 点の靴底点を観測する。各脚について、足首キーポイント(15, 16)を画像の下方向へ `players.sole_ratio` × すね長(同じ脚の膝 13/14 と足首の画素距離)だけ下げた点を靴底点とする。膝が無い脚は反対の脚のすね長を使う。足首と膝の判定はスコア ≥ `players.kp_thr`。**選手の位置は、2 点のうち画像で下側(v が大きい)の靴底点**(床に接している側)のコート座標とする。靴底点が 1 点も作れない検出は bbox 下辺中点を使う。
   - 理由: 床すれすれの撮影では、足首(床から約 7 cm)と靴底の画素差が奥側で 10–15 px あり、奥行き 3 m 前後の誤差になった(TODO Q8)。bbox 下端は光沢床への映り込みを含むことがあり使えない。
+  - 2 点の平均を使わない理由: ホモグラフィは床面上の点を仮定するため、床から高さ h にある点は奥へ D·h/(h_cam − h) ずれる(D: カメラからの距離、h_cam: カメラの高さ)。実動画は h_cam ≈ 0.4 m で、上げた足 10 cm が 6 m 先で 2 m の誤差になり、同一人物の 2 点が 1 m 以上離れる検出が 54% あった。
   - `sole_ratio` の初期値 0.24 は、実動画の 12 足(手前・奥)で目視した 足首→靴底 / すね長 の平均(範囲 0.20–0.28)。
-  - 片足を上げている瞬間は、その足の靴底点が床から浮くため奥側へずれる。v1.1 では補正しない。
+  - 両足が浮いている瞬間(ジャンプ)は奥へずれる。下の平滑化で抑える。
 - コート内ゲート: 足元点をコート座標に写し、コートを側方 `players.margin_side`、後方 `players.margin_back` 広げた領域の外にある検出と、スコア < `players.det_thr` の検出を捨てる(隣のコートの人や観客を除外するため)。
 - roster(人手): `data/raw/{video_id}.roster.yaml`
 
@@ -218,8 +219,9 @@ swaps:                       # QC で見つけた ID 入れ替わりの訂正。
   - { t: 312.4, slots: [0, 1] }
 ```
 
-- 追跡: シード時刻に各スロットを最近傍の検出に結び付け、外観テンプレート(胴体領域 = 肩・腰キーポイントで囲む領域の HSV ヒストグラム)を初期化する。以降のフレームは、スロット × 検出のコスト = コート上の距離(等速予測との差, m) + `players.lambda_app` × 外観距離(Bhattacharyya)として `scipy.optimize.linear_sum_assignment` で割り当てる。コスト > `players.max_cost` の割り当ては欠測扱い。前後方向に追跡し、シード間で結果が食い違う区間は TODO ではなく QC に赤で出す。
-- 出力: `players_d`(平滑化前の生値を work に、`players.smooth_win` の Savitzky–Golay 平滑後を sidecar に)、`players_conf`、`players_err`(各フレームの位置における精度マップの値)。
+- 追跡(v1.1 で変更): シード時刻に各スロットを最近傍の検出に結び付け、外観テンプレート(胴体領域 = 肩・腰キーポイントで囲む領域の HSV ヒストグラム)を初期化する。各スロットは等速モデルの Kalman フィルタで状態(位置・速度)を持つ。加速度は白色雑音 σ = `players.accel_sigma`(m/s²)、初期速度の不確かさは `players.v0_sigma`(m/s)。観測の誤差共分散は 3.6 の精度マップ(sigma_px² · J Jᵀ)に下限 `players.meas_floor_m`² を足したもの。以降のフレームは、スロット × 検出のコスト = 予測とのマハラノビス距離(単位 σ) + `players.lambda_app` × 外観距離(Bhattacharyya)として `scipy.optimize.linear_sum_assignment` で割り当てる。コスト > `players.max_cost` の割り当ては欠測扱い。前後方向に追跡し、シード間で結果が食い違う区間は TODO ではなく QC に赤で出す。
+  - 理由: 床すれすれの撮影では足元点の奥行き方向の雑音が 1 m 級になり、ユークリッド距離の割り当てでは選手の取り違えと軌跡の暴れが起きた。誤差の大きい方向(奥行き)を誤差の大きさで割って比べる。
+- 平滑化(v1.1 で変更): 割り当てた観測列を Kalman フィルタ + RTS 平滑化(前後両方向の情報を使う)で平滑し、その位置を sidecar に出す(Savitzky–Golay は使わない)。平滑化前の生値は work に置く。
 - QC: `docs/qc/{video_id}_ids.png`(各ラリー開始時刻での 4 スロットの切り抜きをグリッド表示。名前を焼き込み)と `docs/qc/{video_id}_feet.png`(数フレームの足元点重ね描き)。
 - QC(ユーザー要望で追加): `docs/qc/{video_id}_topdown.mp4`。左に映像と足元点、右に俯瞰図(位置・3.6 の精度マップから求めた 1σ 誤差楕円・直近 2 秒の軌跡)。推論フレームごとに 1 コマ。前後のシードからの追跡が食い違う点は赤い輪で示す。
 
@@ -366,7 +368,7 @@ calib:   { min_pts: 6, max_cond: 1.0e+7, max_rms_px: 3.0, max_loo_rms_px: 6.0,
 players: { weights: "data/models/keypointrcnn_resnet50_fpn_coco.pth",
            target_hz: 15, amp: true, chunk_s: 60, max_gap_s: 0.5, det_thr: 0.7, kp_thr: 0.3,
            sole_ratio: 0.24, margin_side: 1.0, margin_back: 2.5,
-           lambda_app: 2.0, max_cost: 3.0, smooth_win: 9 }
+           lambda_app: 2.0, max_cost: 3.0, accel_sigma: 8.0, v0_sigma: 3.0, meas_floor_m: 0.1 }
 shuttle: { weights: "data/models/TrackNet_best.pt",
            inpaint_weights: "data/models/InpaintNet_best.pt",
            conf_thr: 0.5, batch: 8 }
