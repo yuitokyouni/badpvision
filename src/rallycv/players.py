@@ -257,6 +257,10 @@ def _track_dir(frames: list[int], gd: dict[int, FrameDets], d: Dets, init: dict[
                     vel[s] = (p - p0) / (n - k0)
                     last[s] = (n, p)
                     res[s] = int(fd.idx[j])
+        # 見失ったスロットは等速外挿を止める(外挿を続けると予測が離れ続けて二度と割り当たらない)
+        for s in act:
+            if s not in res:
+                vel[s] = np.zeros(2)
         out[f] = res
     return out
 
